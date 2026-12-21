@@ -35,3 +35,26 @@ jobs:
           name: zapfast-windows
           path: target/release/zapfast.exe
           if-no-files-found: error
+
+  # Only a build whose tests passed is published. The tag must not start with
+  # "v", which would run the upstream release workflow.
+  release:
+    needs: [test, app]
+    if: github.ref == 'refs/heads/ui-tweaks'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: custom-${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: zapfast-windows
+          path: dist
+      - run: |
+          gh release create "$TAG" dist/zapfast.exe LICENSE THIRD-PARTY-NOTICES.md \
+            --target "$GITHUB_SHA" --latest \
+            --title "ZapFast custom build ${{ github.run_number }}" \
+            --notes "Unofficial Windows build of this fork. Quit ZapFast from its tray icon, then replace zapfast.exe with this one. $(git log -1 --format=%s)"

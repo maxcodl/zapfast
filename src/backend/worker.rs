@@ -1019,18 +1019,20 @@ async fn receipts_allowed(
     }
 }
 
-/// Whether a played receipt for a direct message goes out. With read
+/// Whether a read or played receipt for a direct message goes out. With read
 /// receipts on it goes to the sender. With them off WhatsApp still tells our
-/// own devices, as `played-self`, so the phone stops marking the voice message
-/// unheard (#501); whatsapp-rust sends that form when it knows they are off
-/// (`library_hides`). While it does not know yet, nothing goes, so the sender
-/// never learns of a play the account hides.
-fn played_receipt_goes(account_allows: bool, library_hides: bool) -> bool {
+/// own devices, as `read-self` or `played-self`, so the phone stops marking
+/// the chat unread (#834) or the voice message unheard (#501); whatsapp-rust
+/// sends that form when it knows they are off (`library_hides`). While it does
+/// not know yet, nothing goes, so the sender never learns what the account
+/// hides.
+fn private_receipt_goes(account_allows: bool, library_hides: bool) -> bool {
     account_allows || library_hides
 }
 
-/// Like `receipts_allowed`, for a played receipt: see `played_receipt_goes`.
-async fn played_receipt_allowed(
+/// Like `receipts_allowed`, where a private form exists: see
+/// `private_receipt_goes`. A broadcast list has none.
+async fn private_receipt_allowed(
     client: &Client,
     jid: &Jid,
     commands: &mpsc::UnboundedSender<Command>,
@@ -1046,10 +1048,10 @@ async fn played_receipt_allowed(
                 .persistence_manager()
                 .get_device_snapshot()
                 .read_receipts_disabled;
-            played_receipt_goes(allowed, hides)
+            private_receipt_goes(allowed, hides)
         }
         Err(error) => {
-            log::debug!("played receipt withheld: account privacy unavailable: {error}");
+            log::debug!("receipt withheld: account privacy unavailable: {error}");
             false
         }
     }
@@ -1392,6 +1394,7 @@ pub async fn run(
         recent_hashes: HashMap::new(),
         emoji_cache: HashMap::new(),
         favorite_fetches: HashSet::new(),
+        archived_stickers: None,
         sticker_pace: Default::default(),
         sticker_failed: HashSet::new(),
         sticker_download_failed: HashSet::new(),
@@ -2037,6 +2040,8 @@ struct Worker {
     emoji_cache: HashMap<PathBuf, EmojiStamp>,
     /// Favorite stickers being fetched from the phone's list, by hash.
     favorite_fetches: HashSet<String>,
+    /// The archive's stickers by hash, read once for a batch of favorites.
+    archived_stickers: Option<stickers::ArchivedStickers>,
     /// Favorites waiting for their turn, and the pause the server asked for.
     sticker_pace: sticker_pace::Pace,
     /// Recent stickers whose download failed this session, not asked again.
@@ -11400,10 +11405,17 @@ impl Worker {
         let batches = read_receipt_batches(jid.is_group(), ids);
         let commands = self.commands.clone();
         tokio::spawn(async move {
-            if !receipts_allowed(&client, &jid, &commands).await {
-                return;
-            }
             for ((list, sender), ids) in batches {
+                // The library has no private form for a list, so a list's
+                // receipt always reaches the sender.
+                let allowed = if list.is_some() {
+                    receipts_allowed(&client, &jid, &commands).await
+                } else {
+                    private_receipt_allowed(&client, &jid, &commands).await
+                };
+                if !allowed {
+                    continue;
+                }
                 let to = match list {
                     Some(list) => match list.parse::<Jid>() {
                         Ok(list) => list,
@@ -13302,7 +13314,7 @@ impl Worker {
         let to = list.unwrap_or_else(|| jid.clone());
         let commands = self.commands.clone();
         tokio::spawn(async move {
-            if !played_receipt_allowed(&client, &jid, &commands).await {
+            if !private_receipt_allowed(&client, &jid, &commands).await {
                 return;
             }
             if let Err(error) = client
@@ -17103,14 +17115,15 @@ mod tests {
     }
 
     #[test]
-    fn a_played_receipt_reaches_our_own_devices_with_read_receipts_off() {
+    fn a_receipt_reaches_our_own_devices_with_read_receipts_off() {
         // Read receipts on: the sender is told.
-        assert!(played_receipt_goes(true, false));
-        // Off, and whatsapp-rust knows: it sends played-self, to our own
-        // devices only, so the phone marks the message heard (#501).
-        assert!(played_receipt_goes(false, true));
+        assert!(private_receipt_goes(true, false));
+        // Off, and whatsapp-rust knows: it sends read-self or played-self, to
+        // our own devices only, so the phone marks it read (#834) or heard
+        // (#501).
+        assert!(private_receipt_goes(false, true));
         // Off, but the library does not know yet: it would tell the sender.
-        assert!(!played_receipt_goes(false, false));
+        assert!(!private_receipt_goes(false, false));
     }
 
     #[test]
@@ -22796,6 +22809,7 @@ mod receipt_tests {
             recent_hashes: HashMap::new(),
             emoji_cache: HashMap::new(),
             favorite_fetches: HashSet::new(),
+            archived_stickers: None,
             sticker_pace: Default::default(),
             sticker_failed: HashSet::new(),
             sticker_download_failed: HashSet::new(),

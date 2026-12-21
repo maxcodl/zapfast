@@ -322,6 +322,48 @@ fn archived_hash(sticker: &crate::archive::ArchivedSticker) -> String {
         .unwrap_or_else(|| sticker.path.display().to_string())
 }
 
+/// The archive's stickers by content hash.
+#[derive(Default)]
+pub(super) struct ArchivedStickers {
+    /// Files of the stickers we sent, newest first.
+    copies: HashMap<String, Vec<PathBuf>>,
+    /// The newest CDN references of each sticker.
+    actions: HashMap<String, wa::sync_action_value::StickerAction>,
+}
+
+impl ArchivedStickers {
+    fn read(archive: &Archive) -> Self {
+        let mut found = Self::default();
+        for sticker in archive
+            .recent_stickers(REFERENCE_SEARCH, true)
+            .unwrap_or_default()
+        {
+            if let Some((hash, _)) = sticker.raw.as_deref().and_then(sticker_of_raw) {
+                found.copies.entry(hash).or_default().push(sticker.path);
+            }
+        }
+        for raw in archive
+            .sticker_message_raws(REFERENCE_SEARCH)
+            .unwrap_or_default()
+        {
+            if let Some((hash, action)) = sticker_of_raw(&raw)
+                && action.direct_path.is_some()
+            {
+                found.actions.entry(hash).or_insert(action);
+            }
+        }
+        found
+    }
+}
+
+/// The content hash and references of a stored sticker message.
+fn sticker_of_raw(raw: &[u8]) -> Option<(String, wa::sync_action_value::StickerAction)> {
+    let message = wa::Message::decode_from_slice(raw).ok()?;
+    let sticker = message.base_message().sticker_message.as_option()?;
+    let hash = sticker_hash(sticker.file_sha256.as_deref(), None)?;
+    Some((hash, action_of_message(sticker)))
+}
+
 impl Worker {
     /// Sends the picker its lists: saved stickers, packs, Recent, which holds
     /// the phone's recent stickers and the ones we sent, newest first, minus
@@ -588,7 +630,7 @@ impl Worker {
 
     /// CDN references for a sticker we have seen in a chat or on the phone's
     /// recent list, so a favorite need not be uploaded again.
-    fn sticker_references(&self, hash: &str) -> Option<wa::sync_action_value::StickerAction> {
+    fn sticker_references(&mut self, hash: &str) -> Option<wa::sync_action_value::StickerAction> {
         if let Ok(phone) = self.archive.phone_stickers()
             && let Some(sticker) = phone.into_iter().find(|sticker| sticker.hash == hash)
             && let Ok(meta) = wa::StickerMetadata::decode_from_slice(&sticker.raw)
@@ -596,17 +638,15 @@ impl Worker {
         {
             return Some(action_of_metadata(&meta));
         }
-        self.archive
-            .sticker_message_raws(REFERENCE_SEARCH)
-            .ok()?
-            .into_iter()
-            .filter_map(|raw| wa::Message::decode_from_slice(&raw).ok())
-            .find_map(|message| {
-                let sticker = message.base_message().sticker_message.as_option()?;
-                let matches =
-                    sticker_hash(sticker.file_sha256.as_deref(), None).as_deref() == Some(hash);
-                (matches && sticker.direct_path.is_some()).then(|| action_of_message(sticker))
-            })
+        self.archived_stickers().actions.get(hash).cloned()
+    }
+
+    /// The archive's stickers by hash. Reading them takes a pass over
+    /// thousands of messages, so a batch of favorites shares one.
+    fn archived_stickers(&mut self) -> &ArchivedStickers {
+        let archive = &self.archive;
+        self.archived_stickers
+            .get_or_insert_with(|| ArchivedStickers::read(archive))
     }
 
     /// Records the phone's copy of a favorite change.
@@ -771,7 +811,7 @@ impl Worker {
 
     /// A file on this computer holding the sticker with this content hash: in
     /// the phone's recent stickers, stickers from chats, or a pack.
-    fn local_sticker_copy(&self, hash: &str) -> Option<PathBuf> {
+    fn local_sticker_copy(&mut self, hash: &str) -> Option<PathBuf> {
         let mut candidates: Vec<PathBuf> = Vec::new();
         if let Ok(phone) = self.archive.phone_stickers() {
             candidates.extend(
@@ -781,14 +821,8 @@ impl Worker {
                     .filter_map(|sticker| sticker.path),
             );
         }
-        if let Ok(rows) = self.archive.recent_stickers(REFERENCE_SEARCH, true) {
-            candidates.extend(rows.into_iter().filter_map(|sticker| {
-                let raw = sticker.raw.as_deref()?;
-                let message = wa::Message::decode_from_slice(raw).ok()?;
-                let found = message.base_message().sticker_message.as_option()?;
-                (sticker_hash(found.file_sha256.as_deref(), None).as_deref() == Some(hash))
-                    .then_some(sticker.path)
-            }));
+        if let Some(copies) = self.archived_stickers().copies.get(hash) {
+            candidates.extend(copies.iter().cloned());
         }
         candidates.extend(
             self.sticker_packs()
@@ -808,6 +842,7 @@ impl Worker {
     /// Fetches favorites the phone named whose files never arrived, such as
     /// one whose download failed or that came while offline.
     pub(super) fn fetch_missing_favorites(&mut self) {
+        self.archived_stickers = None;
         let dir = self.dirs.saved_sticker_dir();
         let missing: Vec<String> = match self.archive.favorite_stickers_from_phone() {
             Ok(hashes) => hashes
@@ -841,7 +876,11 @@ impl Worker {
 
     /// Starts the next favorites in line, unless the server asked to wait.
     pub(super) fn pump_favorite_stickers(&mut self) {
-        if self.client.is_none() || self.sticker_pace.is_empty() {
+        if self.sticker_pace.is_empty() {
+            self.archived_stickers = None;
+            return;
+        }
+        if self.client.is_none() {
             return;
         }
         for hash in self
@@ -1888,6 +1927,25 @@ mod tests {
         let rest2 = worker.sticker_pace.take(Instant::now(), 0);
         assert_eq!(queued.len() + rest.len() + rest2.len(), 4);
         assert!(worker.sticker_pace.is_empty());
+    }
+
+    /// Each lookup once read thousands of messages anew, gigabytes over a
+    /// long queue: a batch reads them once, and the next one reads again.
+    #[test]
+    fn a_batch_of_favorites_reads_the_archive_once() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        let chat = "a@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "A").expect("chat");
+        let hash = "03".repeat(32);
+        worker.sticker_pace.push(hash.clone());
+        assert!(worker.sticker_references(&hash).is_none());
+        sent_sticker_without_file(&worker, chat, "one", 100);
+        worker.pump_favorite_stickers();
+        assert!(worker.sticker_references(&hash).is_none(), "not read again");
+
+        worker.sticker_pace = Default::default();
+        worker.pump_favorite_stickers();
+        assert!(worker.sticker_references(&hash).is_some());
     }
 
     /// The phone's clock need not agree with this computer's. A change the
