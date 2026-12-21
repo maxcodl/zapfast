@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
 use crate::app::App;
+use crate::chat_theme::ChatTheme;
 use crate::i18n::Locale;
 use crate::model::{Action, Dialog, Page};
 use crate::privacy::{PrivacyChoice, PrivacyKind};
@@ -1360,6 +1361,21 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                                     ui.add_space(12.0);
                                     image_buttons(app, ui, palette_width);
                                     ui.add_space(18.0);
+                                    theme::section_title(
+                                        ui,
+                                        &palette,
+                                        &crate::i18n::gettext(app.locale, "Chat theme"),
+                                    );
+                                    ui.add_space(8.0);
+                                    let theme = app.account().settings.default_chat_theme;
+                                    if let Some(choice) =
+                                        chat_theme_grid(ui, &palette, app.locale, theme)
+                                    {
+                                        app.actions.push(Action::SetDefaultChatTheme(choice));
+                                    }
+                                    ui.add_space(18.0);
+                                    custom_colour(app, ui);
+                                    ui.add_space(12.0);
                                     let button_width = 80.0;
                                     let item_spacing = ui.spacing().item_spacing.x;
                                     let columns = ((palette_width + item_spacing)
@@ -1428,6 +1444,92 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
             );
         },
     );
+}
+
+/// Swatches of every chat theme after "Default", `selected` ringed. Returns
+/// the one clicked.
+pub(super) fn chat_theme_grid(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    locale: Locale,
+    selected: Option<ChatTheme>,
+) -> Option<Option<ChatTheme>> {
+    const SWATCH: Vec2 = vec2(64.0, 56.0);
+    let mut picked = None;
+    let choices = std::iter::once(None).chain(ChatTheme::ALL.into_iter().map(Some));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+        for choice in choices {
+            let label = match choice {
+                None => crate::i18n::gettext(locale, "Default"),
+                Some(theme) => theme.label().into(),
+            };
+            let chosen = choice == selected;
+            let (rect, response) = ui.allocate_exact_size(SWATCH, Sense::CLICK);
+            theme::reveal_focus(&response);
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, true, chosen, label.as_ref())
+            });
+            if ui.is_rect_visible(rect) {
+                let (themed, top, bottom) = match choice {
+                    None => (*palette, palette.chat, palette.chat),
+                    Some(theme) => {
+                        let (top, bottom) = theme.background(palette.dark);
+                        (theme.apply(palette), top, bottom)
+                    }
+                };
+                let painter = ui.painter();
+                widgets::paint_vertical_gradient(ui, rect, top, bottom);
+                // One bubble each way, as the chat shows them.
+                for (at, fill) in [
+                    (vec2(7.0, 10.0), themed.bubble_in),
+                    (vec2(21.0, 31.0), themed.bubble_out),
+                ] {
+                    painter.rect_filled(
+                        Rect::from_min_size(rect.min + at, vec2(36.0, 15.0)),
+                        CornerRadius::same(7),
+                        fill,
+                    );
+                }
+                let stroke = if chosen {
+                    Stroke::new(3.0, palette.accent)
+                } else if response.hovered() {
+                    Stroke::new(2.0, palette.secondary)
+                } else {
+                    Stroke::new(1.0, palette.outline)
+                };
+                painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Outside);
+            }
+            if response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(label.as_ref())
+                .clicked()
+            {
+                picked = Some(choice);
+            }
+        }
+    });
+    picked
+}
+
+/// The colour picker for a wallpaper colour of the reader's own.
+fn custom_colour(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let current = app.settings.wallpaper_color_for(palette.dark);
+    let [r, g, b, _] = current.color32(&palette).to_array();
+    let mut rgb = [r, g, b];
+    ui.horizontal(|ui| {
+        if ui.color_edit_button_srgb(&mut rgb).changed() {
+            app.actions
+                .push(Action::SetWallpaperColor(WallpaperColor::Custom(rgb)));
+        }
+        theme::text(
+            ui,
+            crate::i18n::gettext(app.locale, "Custom colour"),
+            theme::medium(13.5),
+            palette.text,
+        );
+    });
 }
 
 /// "Choose image…", and "Remove image" while one is set, centred over the

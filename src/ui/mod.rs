@@ -345,7 +345,7 @@ fn central_background(app: &App) -> egui::Color32 {
         // The conversation paints its own translucent background.
         egui::Color32::TRANSPARENT
     } else if conversation {
-        app.settings.wallpaper_background(&app.palette)
+        app.wallpaper().color
     } else if chats {
         // No chat is open: the theme's own chat colour, not a wallpaper
         // colour picked for conversations (#829).

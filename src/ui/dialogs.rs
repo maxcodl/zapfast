@@ -48,6 +48,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     380.0
                 }
                 Dialog::ConfirmClearChat(_) => 380.0,
+                Dialog::ChatTheme(_) => 420.0,
                 Dialog::ExportChat { .. } => {
                     380.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(180.0))
                 }
@@ -106,6 +107,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmLockChat(id) => confirm_lock_chat(app, ui, &id),
                 Dialog::ConfirmDeleteChat(id) => confirm_delete_chat(app, ui, &id),
                 Dialog::ConfirmClearChat(id) => confirm_clear_chat(app, ui, &id),
+                Dialog::ChatTheme(id) => chat_theme(app, ui, &id),
                 Dialog::ExportChat {
                     chat,
                     include_media,
@@ -1281,6 +1283,24 @@ fn join_group(app: &mut App, ui: &mut egui::Ui) {
             }
         });
     });
+}
+
+/// Picks one chat's theme; the chat behind the dialog shows it at once.
+fn chat_theme(app: &mut App, ui: &mut egui::Ui, chat: &str) {
+    title(ui, app, &crate::i18n::gettext(app.locale, "Chat theme"));
+    let palette = app.palette;
+    theme::paragraph(
+        ui,
+        crate::i18n::gettext(app.locale, "Only you see this theme, on this computer."),
+        theme::regular(13.0),
+        palette.secondary,
+    );
+    let own = app.account().settings.chat_themes.get(chat).copied();
+    if let Some(choice) = super::settings::chat_theme_grid(ui, &palette, app.locale, own) {
+        app.actions
+            .push(Action::SetChatTheme(chat.to_owned(), choice));
+    }
+    cancel_row(app, ui);
 }
 
 fn cancel_row(app: &mut App, ui: &mut egui::Ui) {

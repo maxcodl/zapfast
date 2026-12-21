@@ -51,10 +51,28 @@ const MESSAGES_BUBBLE_MARGIN: Margin = Margin {
     top: 8,
     bottom: 8,
 };
+/// Room around a Soft bubble's contents, clear of its rounder corners.
+const SOFT_BUBBLE_MARGIN: Margin = Margin {
+    left: 12,
+    right: 12,
+    top: 7,
+    bottom: 7,
+};
 /// The side of a selecting row's check box, and the column that holds it.
 const SELECT_BOX: f32 = 18.0;
 const SELECT_GUTTER: f32 = SELECT_BOX + 14.0;
+/// The conversation, in its chat theme's colours. The rest of the window
+/// keeps the app's palette.
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    if let Some(theme) = app.chat_theme() {
+        app.palette = theme.apply(&palette);
+    }
+    conversation(app, ui);
+    app.palette = palette;
+}
+
+fn conversation(app: &mut App, ui: &mut egui::Ui) {
     let Some(chat) = app.current_chat().cloned() else {
         super::banner(app, ui);
         super::voice_bar::show(app, ui);
@@ -764,6 +782,14 @@ fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
                                     chat: chat.id.clone(),
                                     include_media: false,
                                 }));
+                            }
+                            if super::menu::item(
+                                ui,
+                                Some(Icon::Image),
+                                &crate::i18n::gettext(app.locale, "Chat theme"),
+                            ) {
+                                app.actions
+                                    .push(Action::ShowDialog(Dialog::ChatTheme(chat.id.clone())));
                             }
                             super::blocking::menu(app, ui, &chat.id);
                             // Clearing reaches the phone, so it waits for a
@@ -6002,6 +6028,8 @@ fn opens_with_box(message: &Message) -> bool {
 fn text_margin(palette: &Palette) -> Margin {
     if palette.bubbles == theme::BubbleStyle::Messages {
         MESSAGES_BUBBLE_MARGIN
+    } else if palette.bubbles == theme::BubbleStyle::Soft {
+        SOFT_BUBBLE_MARGIN
     } else {
         // As much room below the text as above it. WhatsApp's point more on
         // top read as top-heavy: with equal room a capital sits in the middle
@@ -6110,6 +6138,8 @@ fn bubble_frame(
             && !bare_picture(&palette, message)
         {
             MESSAGES_BUBBLE_MARGIN.sum().x
+        } else if palette.bubbles == theme::BubbleStyle::Soft && !over_picture {
+            SOFT_BUBBLE_MARGIN.sum().x
         } else {
             20.0
         };
@@ -6154,7 +6184,15 @@ fn bubble_frame(
                 }
             }
             for (member, quoted) in quotes {
-                quote_block(ui, view, member, quoted, settled.unwrap_or(cap), actions);
+                quote_block(
+                    ui,
+                    view,
+                    member,
+                    quoted,
+                    settled.unwrap_or(cap),
+                    QUOTE_RADIUS,
+                    actions,
+                );
             }
             tiles = album_content(ui, view, messages, settled.unwrap_or(cap), actions);
             // The row puts each member's reactions on its tile.
@@ -6182,7 +6220,7 @@ fn bubble_frame(
                 }
                 Some(width) => {
                     if let Some(quoted) = &message.quoted {
-                        quote_block(ui, view, message, quoted, width, actions);
+                        quote_block(ui, view, message, quoted, width, QUOTE_RADIUS, actions);
                     }
                     content(ui, view, message, width, reserve, actions)
                 }
@@ -6735,6 +6773,12 @@ fn reply_card(
     } else {
         palette.bubble_in
     };
+    // Concentric with the card's own corners.
+    let radius = if palette.bubbles == theme::BubbleStyle::Soft {
+        widgets::SOFT_BUBBLE_RADIUS - REPLY_CARD_PAD as u8
+    } else {
+        QUOTE_RADIUS
+    };
     let backdrop = ui.painter().add(egui::Shape::Noop);
     let rect = Frame::new()
         .inner_margin(Margin::same(REPLY_CARD_PAD as i8))
@@ -6745,6 +6789,7 @@ fn reply_card(
                 message,
                 quoted,
                 (width - 2.0 * REPLY_CARD_PAD).max(0.0),
+                radius,
                 actions,
             );
         })
@@ -6803,7 +6848,14 @@ fn quote_colours(palette: &Palette, own: bool, tint: impl FnOnce() -> Color32) -
     }
     let tint = tint();
     QuoteColours {
-        fill: palette.window.gamma_multiply(0.35),
+        // A Soft bubble's quote is a light wash, not a slab of the window.
+        fill: palette
+            .window
+            .gamma_multiply(if palette.bubbles == theme::BubbleStyle::Soft {
+                0.2
+            } else {
+                0.35
+            }),
         bar: tint,
         name: tint,
         text: palette.secondary,
@@ -6832,6 +6884,7 @@ fn quote_block(
     message: &Message,
     quoted: &crate::model::Quoted,
     width: f32,
+    radius: u8,
     actions: &mut Vec<Action>,
 ) {
     let palette = view.palette;
@@ -6862,7 +6915,7 @@ fn quote_block(
     });
     let response = Frame::new()
         .fill(colours.fill)
-        .corner_radius(CornerRadius::same(QUOTE_RADIUS))
+        .corner_radius(CornerRadius::same(radius))
         .inner_margin(Margin {
             left: QUOTE_BAR as i8 + 7,
             right: 10,
@@ -6886,17 +6939,12 @@ fn quote_block(
         })
         .response;
     // The bar runs the quote's full height along its rounded left edge.
+    // It is a slice of the quote's own shape: a rect this narrow has its
+    // radius clamped to half its width, so its corners would stick out.
     let bar = Rect::from_min_size(response.rect.min, vec2(QUOTE_BAR, response.rect.height()));
-    ui.painter().rect_filled(
-        bar,
-        CornerRadius {
-            nw: QUOTE_RADIUS,
-            sw: QUOTE_RADIUS,
-            ne: 0,
-            se: 0,
-        },
-        colours.bar,
-    );
+    ui.painter()
+        .with_clip_rect(bar.intersect(ui.clip_rect()))
+        .rect_filled(response.rect, CornerRadius::same(radius), colours.bar);
     ui.ctx().data_mut(|data| {
         data.insert_temp(
             bubble_id(&view.chat.id, &message.id).with("quote"),
@@ -7229,6 +7277,8 @@ fn bare_picture(palette: &Palette, message: &Message) -> bool {
 fn picture_radius(palette: &Palette, message: &Message) -> f32 {
     if bare_picture(palette, message) {
         f32::from(widgets::MESSAGES_BUBBLE_RADIUS)
+    } else if palette.bubbles == theme::BubbleStyle::Soft {
+        10.0
     } else {
         6.0
     }
@@ -9859,7 +9909,7 @@ fn album_content(
             ui,
             &view.palette,
             &crate::i18n::gettext(view.locale, "Save all…"),
-            true,
+            false,
         )
         .clicked()
     {

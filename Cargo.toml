@@ -247,6 +247,11 @@ fastframe-update = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0"
 # pacing of decorative animations while a screen reader is attached.
 fastframe-ui = { git = "https://github.com/crmne/fastframe", tag = "v0.19.0" }
 
+# v0.19.0 with Segoe UI Emoji's missing-glyph box refused, so an emoji Windows
+# lacks falls back to the bundled Noto. Drop once upstream has it.
+[patch."https://github.com/crmne/fastframe"]
+fastframe-emoji = { git = "https://github.com/maxcodl/fastframe", rev = "98b5794b26dc48b1e5602e6d5b89daf7f443c497" }
+
 [patch.crates-io]
 # crmne/egui apps-0.38, shared with Spotifast, RekordFlash and TonePush: egui
 # 0.38.0 with right-to-left shaping and glyph clusters from crmne/zapfast#144

@@ -75,6 +75,9 @@ pub enum BubbleStyle {
     /// As macOS Messages draws them: rounder, flat, with a curled tail under
     /// the last message of a run.
     Messages,
+    /// Rounder than WhatsApp's, with a softer shadow and no tail. The window
+    /// draws WhatsApp-style palettes with it.
+    Soft,
 }
 
 impl Palette {
@@ -204,6 +207,17 @@ impl Palette {
             // The lighter blue vanished on the green outgoing bubble.
             read: Color32::from_rgb(0x02, 0x7e, 0xb5),
             bubbles: BubbleStyle::WhatsApp,
+        }
+    }
+
+    /// The palette as the window draws it: WhatsApp-style bubbles are Soft.
+    pub fn softened(self) -> Self {
+        Self {
+            bubbles: match self.bubbles {
+                BubbleStyle::WhatsApp => BubbleStyle::Soft,
+                other => other,
+            },
+            ..self
         }
     }
 

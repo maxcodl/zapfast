@@ -2372,23 +2372,40 @@ impl App {
     /// What the conversation shows behind its bubbles, for the chat and the
     /// wallpaper preview alike.
     pub fn wallpaper(&self) -> crate::wallpaper::Look {
-        let mut color = self.settings.wallpaper_background(&self.palette);
+        let theme = self.chat_theme();
+        let (mut color, mut bottom) = match theme {
+            Some(theme) => {
+                let (top, bottom) = theme.background(self.palette.dark);
+                (top, Some(bottom))
+            }
+            None => (self.settings.wallpaper_background(&self.palette), None),
+        };
         if self.palette.vibrant() {
             color = self.palette.vibrant_chat(color);
+            bottom = bottom.map(|bottom| self.palette.vibrant_chat(bottom));
         }
         crate::wallpaper::Look {
             color,
+            bottom,
             // Messages draws its conversations on a plain background.
             doodles: self.settings.show_wallpaper
                 && self.palette.bubbles != crate::theme::BubbleStyle::Messages,
-            image: self
-                .account()
-                .settings
-                .wallpaper_image
-                .is_some()
+            image: (theme.is_none() && self.account().settings.wallpaper_image.is_some())
                 .then(|| self.wallpaper_image.ready())
                 .flatten(),
         }
+    }
+
+    /// The open chat's theme: its own, or the one every chat has. The
+    /// wallpaper page previews the latter.
+    pub fn chat_theme(&self) -> Option<crate::chat_theme::ChatTheme> {
+        let settings = &self.account().settings;
+        self.open_chat
+            .as_ref()
+            .filter(|_| self.page != Page::Wallpaper)
+            .and_then(|chat| settings.chat_themes.get(chat))
+            .copied()
+            .or(settings.default_chat_theme)
     }
 
     /// Whether closing the window keeps ZapFast running, hidden.
@@ -5310,6 +5327,7 @@ impl App {
             Event::WallpaperImagePicked(Ok(path)) => {
                 // The copy may keep the earlier one's name: decode it anew.
                 self.account_mut().settings.wallpaper_image = Some(path);
+                self.account_mut().settings.default_chat_theme = None;
                 self.account_mut().mark_settings_dirty();
                 if live {
                     self.wallpaper_image.reload();
@@ -8073,7 +8091,7 @@ impl App {
                     == egui::Theme::Dark
             }
         };
-        let palette = self.settings.cached_palette().unwrap_or_else(|| {
+        let mut palette = self.settings.cached_palette().unwrap_or_else(|| {
             if self.settings.theme == ThemeChoice::Messages {
                 if dark {
                     Palette::messages()
@@ -8086,6 +8104,7 @@ impl App {
                 Palette::light()
             }
         });
+        palette = palette.softened();
         if crate::theme::apply_text_rendering_change(ctx) {
             self.applied_dark = None;
         }
@@ -10768,6 +10787,28 @@ impl App {
                     self.settings.wallpaper_color = color;
                 }
                 self.mark_settings_dirty();
+                // A colour picked for every chat replaces their theme.
+                if self
+                    .account_mut()
+                    .settings
+                    .default_chat_theme
+                    .take()
+                    .is_some()
+                {
+                    self.account_mut().mark_settings_dirty();
+                }
+            }
+            Action::SetDefaultChatTheme(theme) => {
+                self.account_mut().settings.default_chat_theme = theme;
+                self.account_mut().mark_settings_dirty();
+            }
+            Action::SetChatTheme(chat, theme) => {
+                let themes = &mut self.account_mut().settings.chat_themes;
+                match theme {
+                    Some(theme) => themes.insert(chat, theme),
+                    None => themes.remove(&chat),
+                };
+                self.account_mut().mark_settings_dirty();
             }
             Action::SetWallpaperDoodles(show) => {
                 self.settings.show_wallpaper = show;
@@ -21331,7 +21372,7 @@ mod tests {
         app.settings =
             serde_json::from_str(&serde_json::to_string(&app.settings).unwrap()).unwrap();
         app.apply_theme(&ctx);
-        assert_eq!(app.palette, first.palette);
+        assert_eq!(app.palette, first.palette.softened());
         app.apply(Action::SetTheme(ThemeChoice::System), &ctx);
         assert!(app.settings.custom_theme.is_none());
         let mut system = first;
@@ -21343,7 +21384,39 @@ mod tests {
         app.apply_theme(&ctx);
         assert_eq!(app.palette.accent, egui::Color32::GREEN);
         app.apply(Action::SetTheme(ThemeChoice::Light), &ctx);
-        assert_eq!(app.palette, Palette::light());
+        assert_eq!(app.palette, Palette::light().softened());
+    }
+
+    /// A chat's own theme wins over every chat's, leaves the others alone,
+    /// is saved with the account, and gives way when it is taken back.
+    #[test]
+    fn a_chat_theme_colours_only_its_chat() {
+        use crate::chat_theme::ChatTheme;
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.apply(Action::SetDefaultChatTheme(Some(ChatTheme::Ocean)), &ctx);
+        app.apply(
+            Action::SetChatTheme("a@s.whatsapp.net".into(), Some(ChatTheme::Rose)),
+            &ctx,
+        );
+        app.open_chat = Some("a@s.whatsapp.net".into());
+        assert_eq!(app.chat_theme(), Some(ChatTheme::Rose));
+        assert!(app.wallpaper().bottom.is_some());
+        app.open_chat = Some("b@s.whatsapp.net".into());
+        assert_eq!(app.chat_theme(), Some(ChatTheme::Ocean));
+
+        let saved = &app.account().settings;
+        let stored = serde_json::to_string(saved).unwrap();
+        assert_eq!(
+            &serde_json::from_str::<crate::settings::AccountSettings>(&stored).unwrap(),
+            saved
+        );
+
+        app.apply(Action::SetDefaultChatTheme(None), &ctx);
+        app.apply(Action::SetChatTheme("a@s.whatsapp.net".into(), None), &ctx);
+        app.open_chat = Some("a@s.whatsapp.net".into());
+        assert_eq!(app.chat_theme(), None);
+        assert!(app.wallpaper().bottom.is_none());
     }
 
     /// winit reports no system theme on Linux, so "Follow system" takes the
@@ -21394,7 +21467,7 @@ mod tests {
         at(&mut app, 0.0);
         assert_eq!(
             app.palette,
-            Palette::dark(),
+            Palette::dark().softened(),
             "the first palette applies at once"
         );
 
@@ -21402,15 +21475,15 @@ mod tests {
         at(&mut app, 1.0);
         assert_eq!(
             app.palette,
-            Palette::dark(),
+            Palette::dark().softened(),
             "held for the window's picture"
         );
         at(&mut app, 1.1);
-        assert_eq!(app.palette, Palette::dark());
+        assert_eq!(app.palette, Palette::dark().softened());
         at(&mut app, 1.5);
         assert_eq!(
             app.palette,
-            Palette::light(),
+            Palette::light().softened(),
             "no picture came: applied anyway"
         );
     }

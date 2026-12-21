@@ -9190,7 +9190,7 @@ impl Worker {
                         .set_title(crate::i18n::gettext(locale, "Add a sticker pack"))
                         .add_filter(
                             crate::i18n::gettext(locale, "Sticker packs"),
-                            &["wastickers", "zip"],
+                            &["wastickers", "wasticker", "zip"],
                         )
                         .pick_file()
                     {

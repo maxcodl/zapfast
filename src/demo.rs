@@ -2497,6 +2497,13 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 });
             }
             "chat-header-menu" => app.open_header_menu = app.open_chat.clone(),
+            "chat-theme" => {
+                app.dialog = app.open_chat.clone().map(Dialog::ChatTheme);
+            }
+            "chat-themed" => {
+                app.account_mut().settings.default_chat_theme =
+                    Some(crate::chat_theme::ChatTheme::Lavender);
+            }
             "interactive-actions" => interactive_actions_sample(app),
             "interactive-list" => interactive_list_sample(app),
             "interactive-list-dialog" => {
@@ -25324,18 +25331,21 @@ mod tests {
             bar(&quoted("group-reply"), palette.bubble_in),
             bar(&quoted("quote-own"), palette.bubble_out),
         ];
-        fn bars(shape: &egui::Shape, out: &mut Vec<egui::Color32>) {
+        // The bar is a slice of the quote's shape, so its width is what shows.
+        fn bars(shape: &egui::Shape, clip: egui::Rect, out: &mut Vec<egui::Color32>) {
             match shape {
-                egui::Shape::Rect(rect) if (rect.rect.width() - 4.0).abs() < 0.01 => {
+                egui::Shape::Rect(rect)
+                    if (rect.rect.intersect(clip).width() - 4.0).abs() < 0.01 =>
+                {
                     out.push(rect.fill)
                 }
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| bars(shape, out)),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| bars(shape, clip, out)),
                 _ => {}
             }
         }
         let mut drawn = Vec::new();
         for clipped in &shapes {
-            bars(&clipped.shape, &mut drawn);
+            bars(&clipped.shape, clipped.clip_rect, &mut drawn);
         }
         for colour in expected {
             assert!(drawn.contains(&colour), "{colour:?} not among {drawn:?}");
@@ -28849,7 +28859,7 @@ mod bubble_detail_tests {
                 ))
             });
             assert!(
-                (bubble.height() - (line + 10.0)).abs() < 0.5,
+                (bubble.height() - (line + 14.0)).abs() < 0.5,
                 "{flags}: {bubble:?}, a line is {line}"
             );
         }
@@ -28989,12 +28999,17 @@ mod bubble_detail_tests {
     fn the_forwarded_label_starts_at_the_bubble_start_on_both_sides() {
         let (_app, ctx) = photos();
         let chat = SAMPLES[0].id;
-        for id in ["photos-forwarded-in", "photos-forwarded-out", "photos-in"] {
+        // A picture alone keeps the narrower margin around it.
+        for (id, margin) in [
+            ("photos-forwarded-in", 12.0),
+            ("photos-forwarded-out", 12.0),
+            ("photos-in", 10.0),
+        ] {
             let bubble = crate::ui::conversation::bubble_id(chat, id);
             let frame = rect(&ctx, bubble.with("rect")).expect("the bubble was drawn");
             let label = rect(&ctx, bubble.with("forwarded")).expect("the label was drawn");
             assert!(
-                (label.left() - (frame.left() + 10.0)).abs() < 0.5,
+                (label.left() - (frame.left() + margin)).abs() < 0.5,
                 "{id}: the label starts at the bubble's start ({label:?} in {frame:?})"
             );
             assert!(

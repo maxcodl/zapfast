@@ -144,6 +144,8 @@ pub enum WallpaperColor {
     DarkTolopea,
     Woodsmoke,
     MaireTwo,
+    /// A colour of the reader's own, from the colour picker.
+    Custom([u8; 3]),
 }
 
 impl WallpaperColor {
@@ -261,6 +263,7 @@ impl WallpaperColor {
             Self::DarkTolopea => "Tolopea",
             Self::Woodsmoke => "Woodsmoke",
             Self::MaireTwo => "Maire 2",
+            Self::Custom(_) => "Custom",
         }
     }
 
@@ -318,6 +321,7 @@ impl WallpaperColor {
             Self::DarkTolopea => [17, 11, 18],
             Self::Woodsmoke => [30, 31, 31],
             Self::MaireTwo => [35, 35, 31],
+            Self::Custom(rgb) => rgb,
         })
     }
 
@@ -844,6 +848,10 @@ pub struct AccountSettings {
     pub save_contacts_to_phone: bool,
     /// This account's copy of the chosen chat wallpaper image.
     pub wallpaper_image: Option<std::path::PathBuf>,
+    /// The theme of every chat without one of its own.
+    pub default_chat_theme: Option<crate::chat_theme::ChatTheme>,
+    /// The chats with a theme of their own.
+    pub chat_themes: std::collections::BTreeMap<String, crate::chat_theme::ChatTheme>,
     /// Whether this account's phone is asked for older history in the
     /// background. Off by default: it asks the phone for history nobody
     /// scrolled to, so an account that has never turned it on does not.
@@ -867,6 +875,8 @@ impl Default for AccountSettings {
             limit_notifications: NotificationLimit::Off,
             save_contacts_to_phone: true,
             wallpaper_image: None,
+            default_chat_theme: None,
+            chat_themes: Default::default(),
             history_prefetch: false,
             list_filter: None,
             call_filter: None,
@@ -885,6 +895,8 @@ impl AccountSettings {
             limit_notifications: NotificationLimit::Off,
             save_contacts_to_phone: settings.save_contacts_to_phone,
             wallpaper_image: settings.wallpaper_image.clone(),
+            default_chat_theme: None,
+            chat_themes: Default::default(),
             history_prefetch: false,
             list_filter: None,
             call_filter: None,

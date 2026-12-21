@@ -2307,10 +2307,10 @@ dependencies = [
 [[package]]
 name = "fastframe-emoji"
 version = "0.19.0"
-source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+source = "git+https://github.com/maxcodl/fastframe?rev=98b5794b26dc48b1e5602e6d5b89daf7f443c497#98b5794b26dc48b1e5602e6d5b89daf7f443c497"
 dependencies = [
  "egui",
- "fastframe-fonts",
+ "fastframe-fonts 0.19.0 (git+https://github.com/maxcodl/fastframe?rev=98b5794b26dc48b1e5602e6d5b89daf7f443c497)",
  "harfrust 0.16.2",
  "log",
  "memmap2",
@@ -2336,6 +2336,19 @@ dependencies = [
 name = "fastframe-fonts"
 version = "0.19.0"
 source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b700d18d07e6cc9b6ea40ecd"
+dependencies = [
+ "directories",
+ "egui",
+ "log",
+ "memmap2",
+ "skrifa 0.50.0",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "fastframe-fonts"
+version = "0.19.0"
+source = "git+https://github.com/maxcodl/fastframe?rev=98b5794b26dc48b1e5602e6d5b89daf7f443c497#98b5794b26dc48b1e5602e6d5b89daf7f443c497"
 dependencies = [
  "directories",
  "egui",
@@ -2504,7 +2517,7 @@ source = "git+https://github.com/crmne/fastframe?tag=v0.19.0#f90acaa23b41f928b70
 dependencies = [
  "egui",
  "egui_table",
- "fastframe-fonts",
+ "fastframe-fonts 0.19.0 (git+https://github.com/crmne/fastframe?tag=v0.19.0)",
  "log",
  "serde",
  "serde_json",
@@ -9123,7 +9136,7 @@ dependencies = [
  "fastframe-dock",
  "fastframe-emoji",
  "fastframe-file",
- "fastframe-fonts",
+ "fastframe-fonts 0.19.0 (git+https://github.com/crmne/fastframe?tag=v0.19.0)",
  "fastframe-i18n",
  "fastframe-icons",
  "fastframe-instance",

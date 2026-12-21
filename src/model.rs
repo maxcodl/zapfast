@@ -2749,6 +2749,8 @@ pub enum Dialog {
     Labels,
     /// Confirms deleting a chat, which cannot be undone.
     ConfirmDeleteChat(ChatId),
+    /// Picks one chat's background and bubble colours.
+    ChatTheme(ChatId),
     /// Confirms clearing a chat's messages, which cannot be undone.
     ConfirmClearChat(ChatId),
     ExportChat {
@@ -3652,6 +3654,10 @@ pub enum Action {
     SetCustomTheme(String),
     SetWallpaperColor(crate::settings::WallpaperColor),
     SetWallpaperDoodles(bool),
+    /// One chat's theme, or `None` for the one every chat has.
+    SetChatTheme(ChatId, Option<crate::chat_theme::ChatTheme>),
+    /// The theme of every chat without one of its own.
+    SetDefaultChatTheme(Option<crate::chat_theme::ChatTheme>),
     /// Asks for an image to use as the chat wallpaper.
     PickWallpaperImage,
     /// Goes back to the wallpaper colour and deletes the copied image.

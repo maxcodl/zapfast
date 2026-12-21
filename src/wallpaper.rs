@@ -33,6 +33,8 @@ struct ImageTexture {
 pub struct Look {
     /// The background colour, with the Theme choice already resolved.
     pub color: Color32,
+    /// The colour a chat theme's gradient reaches at the bottom.
+    pub bottom: Option<Color32>,
     /// Whether the doodles are drawn over the colour.
     pub doodles: bool,
     /// A decoded image of the reader's, which wins over colour and doodles.
@@ -49,7 +51,14 @@ pub fn paint(ui: &egui::Ui, look: &Look) {
 /// logical-pixel doodle tile repeated in both axes.
 pub fn paint_rect(ui: &egui::Ui, rect: Rect, look: &Look) {
     let painter = ui.painter().with_clip_rect(rect);
-    painter.rect_filled(rect, 0.0, look.color);
+    match look.bottom {
+        Some(bottom) => {
+            crate::ui::widgets::paint_vertical_gradient(ui, rect, look.color, bottom);
+        }
+        None => {
+            painter.rect_filled(rect, 0.0, look.color);
+        }
+    }
 
     match &look.image {
         Some(image) => {
