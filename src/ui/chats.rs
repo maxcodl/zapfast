@@ -744,6 +744,30 @@ fn filter_chips(app: &mut App, ui: &mut egui::Ui) {
     let output = widgets::chip_scroll_row(ui, "chat-filters", |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
+            // The highlight slides from chip to chip. Its place is measured
+            // along the row, so scrolling the row is no movement.
+            let row_left = ui.min_rect().left();
+            let highlight = egui::Id::unique("chat-filter-highlight");
+            let target = ui
+                .ctx()
+                .data(|data| data.get_temp::<Rect>(filter_chip_id(app.chat_filter)))
+                .zip(
+                    ui.ctx()
+                        .data(|data| data.get_temp::<f32>(highlight.with("row"))),
+                )
+                .filter(|_| {
+                    !app.locked_folder_open() && !app.show_archived && app.label_filter.is_none()
+                })
+                .map(|(chip, row)| (chip.left() - row, chip.width()));
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(highlight.with("row"), row_left));
+            let sliding = target.and_then(|(left, width)| {
+                let at = (
+                    crate::motion::glide(ui.ctx(), highlight.with("left"), left),
+                    crate::motion::glide(ui.ctx(), highlight.with("width"), width),
+                );
+                (at != (left, width)).then_some(at)
+            });
             for filter in ChatFilter::EVERY {
                 let count = match filter {
                     ChatFilter::All => 0,
@@ -760,7 +784,10 @@ fn filter_chips(app: &mut App, ui: &mut egui::Ui) {
                     None,
                     filter.label(app.locale).as_ref(),
                     count,
-                    selected,
+                    match selected {
+                        true if sliding.is_some() => widgets::Chosen::Arriving,
+                        selected => selected.into(),
+                    },
                 )
                 .tab_stop(match filter {
                     ChatFilter::All => Stop::All,
@@ -806,6 +833,14 @@ fn filter_chips(app: &mut App, ui: &mut egui::Ui) {
                     let next = if selected { ChatFilter::All } else { filter };
                     app.actions.push(Action::SetChatFilter(next));
                 }
+            }
+            if let Some((left, width)) = sliding {
+                let row = ui.min_rect();
+                let place = Rect::from_min_size(
+                    pos2(row_left + left, row.center().y - 14.0),
+                    vec2(width, 28.0),
+                );
+                widgets::chip_highlight(ui, &palette, place);
             }
             ui.add_space(4.0);
         })

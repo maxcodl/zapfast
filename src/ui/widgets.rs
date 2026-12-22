@@ -1760,7 +1760,7 @@ pub fn filter_chip(
     selected: bool,
 ) -> egui::Response {
     let enabled = ui.is_enabled();
-    let chip = dotted_chip(ui, palette, None, label, count, selected);
+    let chip = dotted_chip(ui, palette, None, label, count, selected.into());
     chip.widget_info(|| {
         let label = if count > 0 {
             format!("{label}, {count}")
@@ -1781,7 +1781,7 @@ pub fn unread_chip(
     dot: Option<Color32>,
     label: &str,
     count: usize,
-    selected: bool,
+    selected: Chosen,
 ) -> egui::Response {
     let enabled = ui.is_enabled();
     let chip = dotted_chip(ui, palette, dot, label, count, selected);
@@ -1796,6 +1796,31 @@ pub fn unread_chip(
     chip
 }
 
+/// Whether a chip is the selected one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Chosen {
+    No,
+    Yes,
+    /// It is, but its highlight is still sliding there: the row draws that
+    /// with [`chip_highlight`], and the chip leaves its own out.
+    Arriving,
+}
+
+impl From<bool> for Chosen {
+    fn from(chosen: bool) -> Self {
+        if chosen { Self::Yes } else { Self::No }
+    }
+}
+
+/// The selected chip's fill.
+pub fn chip_highlight(ui: &Ui, palette: &Palette, rect: Rect) {
+    ui.painter().rect_filled(
+        rect,
+        rect.height() / 2.0,
+        palette.accent.gamma_multiply(0.18),
+    );
+}
+
 /// The pill both chips above are drawn with, led by a coloured dot when a
 /// filter has one. It only draws: each chip says what a screen reader reads.
 fn dotted_chip(
@@ -1804,9 +1829,9 @@ fn dotted_chip(
     dot: Option<Color32>,
     label: &str,
     count: usize,
-    selected: bool,
+    selected: Chosen,
 ) -> egui::Response {
-    let color = if selected {
+    let color = if selected != Chosen::No {
         palette.accent
     } else {
         palette.secondary
@@ -1824,10 +1849,9 @@ fn dotted_chip(
     theme::focus_outline(ui, response.id, rect, rect.height() / 2.0);
     if ui.is_rect_visible(rect) {
         let radius = rect.height() / 2.0;
-        if selected {
-            ui.painter()
-                .rect_filled(rect, radius, palette.accent.gamma_multiply(0.18));
-        } else {
+        if selected == Chosen::Yes {
+            chip_highlight(ui, palette, rect);
+        } else if selected == Chosen::No {
             // The search field's fills: over a vibrant window's material,
             // tints that let it show through.
             let fill = match (palette.vibrant(), response.hovered()) {

@@ -303,11 +303,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
             // the content keeps its minimum height and scrolls instead
             // of leaving the bottom buttons beyond the window.
             ui.set_height(height);
+            let sliding = slide_plate(
+                app,
+                ui,
+                &palette,
+                top.iter().chain(&bottom).copied().collect(),
+            );
             for (index, destination) in top.into_iter().enumerate() {
                 if index > 0 {
                     ui.add_space(GAP);
                 }
-                destination_button(app, ui, &palette, destination, PLATE);
+                destination_button(app, ui, &palette, destination, PLATE, sliding);
             }
             if hidden {
                 // A cell of its own under the top buttons: nothing above it moves
@@ -334,7 +340,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
             ui.add_space(rest);
             for destination in bottom {
                 ui.add_space(GAP);
-                destination_button(app, ui, &palette, destination, PLATE);
+                destination_button(app, ui, &palette, destination, PLATE, sliding);
             }
             ui.add_space(GAP);
             ui.vertical_centered(|ui| {
@@ -377,6 +383,42 @@ fn show_list_button(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     );
 }
 
+/// Draws the lit plate on its way from one destination to the next, beneath
+/// their icons, and says whether it is under way; at rest the lit destination
+/// draws its own. It moves by the destinations' order, not by their places,
+/// so resizing the window never sends it off.
+fn slide_plate(app: &App, ui: &egui::Ui, palette: &Palette, offered: Vec<Destination>) -> bool {
+    let Some(lit) = offered.iter().find(|destination| destination.lit(app)) else {
+        return false;
+    };
+    let target = f32::from(*lit as u8);
+    let at = crate::motion::glide(ui.ctx(), egui::Id::unique("nav-rail-plate"), target);
+    if at == target {
+        return false;
+    }
+    let stops: Vec<(f32, Rect)> = offered
+        .iter()
+        .filter_map(|destination| {
+            let drawn = ui.ctx().read_response(destination_id(*destination))?;
+            Some((f32::from(*destination as u8), drawn.rect))
+        })
+        .collect();
+    let (Some(before), Some(after)) = (
+        stops.iter().rev().find(|(stop, _)| *stop <= at),
+        stops.iter().find(|(stop, _)| *stop >= at),
+    ) else {
+        return false;
+    };
+    let way = if after.0 > before.0 {
+        (at - before.0) / (after.0 - before.0)
+    } else {
+        0.0
+    };
+    let plate = before.1.lerp_towards(&after.1, way);
+    widgets::highlight_card(ui, palette, plate, palette.surface_active);
+    true
+}
+
 /// One destination: its icon on a rounded plate, lit as the selected chat
 /// row is while the window shows it, with its name and shortcut in the
 /// tooltip, in a cell `height` points tall.
@@ -386,6 +428,7 @@ fn destination_button(
     palette: &Palette,
     destination: Destination,
     height: f32,
+    sliding: bool,
 ) {
     let lit = destination.lit(app);
     let mut badge = 0;
@@ -488,7 +531,10 @@ fn destination_button(
     if ui.is_rect_visible(plate) {
         let hovered = response.hovered() || response.has_focus();
         if lit {
-            widgets::highlight_card(ui, palette, plate, palette.surface_active);
+            // While the plate is on its way, `slide_plate` has drawn it.
+            if !sliding {
+                widgets::highlight_card(ui, palette, plate, palette.surface_active);
+            }
         } else if hovered {
             widgets::highlight_card(ui, palette, plate, palette.surface_hover);
         }
