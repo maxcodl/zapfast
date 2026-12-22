@@ -1170,17 +1170,19 @@ fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
             });
         theme::reveal_focus(&response.response);
         let rect = response.response.rect;
+        // Where egui starts the other menus' text.
+        let inset = ui.spacing().button_padding.x;
         let text = widgets::line(
             ui,
             &selected,
             theme::regular(14.0),
             palette.text,
-            rect.width() - 36.0,
+            rect.width() - 28.0 - inset,
             1,
         );
         text.paint(
             ui,
-            egui::pos2(rect.left() + 8.0, rect.center().y - text.size().y / 2.0),
+            egui::pos2(rect.left() + inset, rect.center().y - text.size().y / 2.0),
             palette.text,
         );
         response.response.widget_info(|| {
