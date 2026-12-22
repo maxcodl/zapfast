@@ -2451,11 +2451,7 @@ fn send_button(
             crate::i18n::gettext(app.locale, "Record a voice message"),
         )
     } else {
-        (
-            send,
-            send_color,
-            crate::i18n::gettext(app.locale, "Send"),
-        )
+        (send, send_color, crate::i18n::gettext(app.locale, "Send"))
     };
     let settled = sends == 0.0 || sends == 1.0;
     let response = theme::circle_button(
