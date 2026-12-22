@@ -2170,17 +2170,17 @@ fn paint_row_head(
     }
     if muted {
         let icon_rect =
-            Rect::from_center_size(pos2(badge_right - 8.0, line_y + 8.0), Vec2::splat(15.0));
+            Rect::from_center_size(pos2(badge_right - 10.0, line_y + 8.0), Vec2::splat(15.0));
         Icon::VolumeX
             .image(palette.dim, 15.0)
             .paint_at(ui, icon_rect);
-        badge_right -= 20.0;
+        badge_right -= 22.0;
     }
     if head.pinned {
         let icon_rect =
-            Rect::from_center_size(pos2(badge_right - 8.0, line_y + 8.0), Vec2::splat(14.0));
+            Rect::from_center_size(pos2(badge_right - 10.0, line_y + 8.0), Vec2::splat(14.0));
         Icon::Pin.image(palette.dim, 14.0).paint_at(ui, icon_rect);
-        badge_right -= 20.0;
+        badge_right -= 22.0;
     }
     let preview_color = if unread && !muted {
         palette.secondary

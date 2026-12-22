@@ -527,8 +527,9 @@ pub fn badge(ui: &Ui, palette: &Palette, at: egui::Pos2, count: u32, muted: bool
     let galley =
         ui.painter()
             .layout_no_wrap(badge_label(count), theme::semibold(11.0), palette.on_accent);
-    let width = (galley.size().x + 12.0).max(20.0);
-    let rect = Rect::from_center_size(at, vec2(width, 20.0));
+    let width = (galley.size().x + 12.0).max(BADGE);
+    let center = pos2(at.x - (width - BADGE) / 2.0, at.y);
+    let rect = Rect::from_center_size(center, vec2(width, BADGE));
     let fill = if muted { palette.dim } else { palette.accent };
     ui.painter().rect_filled(rect, 10.0, fill);
     ui.painter().galley(
