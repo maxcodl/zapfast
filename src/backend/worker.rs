@@ -563,6 +563,14 @@ async fn download_attachment(
 /// Asks the phone to re-upload media whose download failed with `error`
 /// because the server no longer has it, and returns its new direct path.
 /// Any other failure comes back as `error`.
+///
+/// The phone finds the message by the key it filed it under, which in a group
+/// that names people by privacy id names the sender that way, while the
+/// archive knows them by number. A `manual` download, one the reader clicked,
+/// therefore asks under the privacy id first and the number after a refusal,
+/// and also when every media host failed, since the library reports only the
+/// last host's error. Any other download asks once, as before.
+#[allow(clippy::too_many_arguments)]
 async fn request_reupload(
     client: &Client,
     chat: &Jid,
@@ -570,30 +578,66 @@ async fn request_reupload(
     participant: Option<&Jid>,
     is_from_me: bool,
     media_key: &[u8],
+    manual: bool,
     error: String,
 ) -> Result<String, String> {
-    let expired = ["403", "404", "410"]
-        .iter()
-        .any(|code| error.contains(code));
-    let target = whatsapp_rust::MessageId::new(id)
-        .and_then(|id| whatsapp_rust::MessageRef::new(chat, id, participant, is_from_me));
-    let (true, Ok(target), Ok(media_key)) = (expired, target, <&[u8; 32]>::try_from(media_key))
-    else {
+    let Ok(media_key) = <&[u8; 32]>::try_from(media_key) else {
         return Err(error);
     };
-    let request = MediaReuploadRequest { target, media_key };
-    match client.media_reupload().request(&request).await {
-        Ok(MediaRetryResult::Success { direct_path, .. }) => Ok(direct_path),
-        Ok(_) => Err("No longer available on WhatsApp's servers".to_owned()),
-        // The phone is already fetching another file of this message, such
-        // as a sticker's picture while its sound is asked for.
-        Err(whatsapp_rust::MediaReuploadError::Conflict(_)) => {
-            Err("Still fetching from your phone. Try again in a moment".to_owned())
+    if !reupload_may_help(&error, manual) {
+        return Err(error);
+    }
+    // A lookup in our own store: it asks WhatsApp nothing.
+    let lid = match participant {
+        Some(sender) if manual => client
+            .get_lid_pn_entry(sender)
+            .await
+            .ok()
+            .flatten()
+            .map(|entry| Jid::lid(entry.lid.to_string())),
+        _ => None,
+    };
+    let mut answer = error;
+    for sender in reupload_senders(participant, lid.as_ref()) {
+        let Ok(target) = whatsapp_rust::MessageId::new(id)
+            .and_then(|id| whatsapp_rust::MessageRef::new(chat, id, sender, is_from_me))
+        else {
+            continue;
+        };
+        let request = MediaReuploadRequest { target, media_key };
+        match client.media_reupload().request(&request).await {
+            Ok(MediaRetryResult::Success { direct_path, .. }) => return Ok(direct_path),
+            // The phone does not know the message by this name.
+            Ok(_) => answer = "No longer available on WhatsApp's servers".to_owned(),
+            // The phone is already fetching another file of this message, such
+            // as a sticker's picture while its sound is asked for.
+            Err(whatsapp_rust::MediaReuploadError::Conflict(_)) => {
+                return Err("Still fetching from your phone. Try again in a moment".to_owned());
+            }
+            // No answer: asking again under another name would only wait twice.
+            Err(_error) => {
+                log::info!("media re-upload was not granted");
+                return Err("No longer available on WhatsApp's servers".to_owned());
+            }
         }
-        Err(_error) => {
-            log::info!("media re-upload was not granted");
-            Err("No longer available on WhatsApp's servers".to_owned())
-        }
+    }
+    Err(answer)
+}
+
+/// Whether the phone putting a file back could mend a download's `error`.
+fn reupload_may_help(error: &str, manual: bool) -> bool {
+    ["403", "404", "410"]
+        .iter()
+        .any(|code| error.contains(code))
+        || manual && error.contains("every media host failed")
+}
+
+/// The names to ask for a message's file under, the likeliest first. A
+/// message of a direct chat has none.
+fn reupload_senders<'a>(sender: Option<&'a Jid>, lid: Option<&'a Jid>) -> Vec<Option<&'a Jid>> {
+    match (sender, lid) {
+        (Some(sender), Some(lid)) if lid != sender => vec![Some(lid), Some(sender)],
+        _ => vec![sender],
     }
 }
 
@@ -11789,6 +11833,7 @@ impl Worker {
                             participant.as_ref(),
                             is_from_me,
                             &media_key,
+                            manual,
                             text.clone(),
                         )
                         .await?;
@@ -11920,6 +11965,7 @@ impl Worker {
                         participant.as_ref(),
                         is_from_me,
                         &media_key,
+                        true,
                         error,
                     )
                     .await?,
@@ -16633,6 +16679,25 @@ fn clear_boundary(read: crate::archive::Result<Vec<Message>>) -> Option<i64> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn a_re_upload_names_the_sender_by_privacy_id_first() {
+        let number: Jid = "100@s.whatsapp.net".parse().expect("a number");
+        let lid: Jid = "200@lid".parse().expect("a privacy id");
+        assert_eq!(
+            reupload_senders(Some(&number), Some(&lid)),
+            [Some(&lid), Some(&number)]
+        );
+        assert_eq!(reupload_senders(Some(&number), None), [Some(&number)]);
+        assert_eq!(reupload_senders(Some(&lid), Some(&lid)), [Some(&lid)]);
+        assert_eq!(reupload_senders(None, None), [None]);
+        assert!(reupload_may_help("status 410", false));
+        assert!(reupload_may_help("every media host failed: ..", true));
+        assert!(
+            !reupload_may_help("every media host failed: ..", false),
+            "a download nobody clicked asks the phone no more than before"
+        );
+    }
 
     #[test]
     fn only_chat_history_chunks_say_history_is_loading() {
