@@ -601,7 +601,9 @@ on another device, and the waveform and play button turn the colour of the read
 ticks. Yours do the same once the other person has played it. When the composer is empty, the send button becomes a
 microphone. The light beside the time turns red, and the time starts, once the
 microphone delivers sound: one the system had put to sleep can take a moment to
-wake, and anything said before then is not recorded. Press Enter or the send
+wake, and anything said before then is not recorded. A Bluetooth headset that
+drops out while it switches to its call mode is opened again; after ten seconds
+without sound the recording ends with an error. Press Enter or the send
 button to send the recording, or Escape or
 the delete button to discard it. ZapFast raises the volume of quiet recordings.
 Starting a reply before recording includes the quoted message.

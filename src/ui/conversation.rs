@@ -13135,6 +13135,9 @@ fn recording_strip(app: &mut App, ui: &mut egui::Ui) {
             vec2((ui.available_width() - beside).max(0.0), row_height),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
+                // The field ends where the composer's does, so send stands
+                // where the microphone was.
+                ui.set_min_width(ui.available_width());
                 ui.spacing_mut().item_spacing.x = 10.0;
                 if theme::circle_button(
                     ui,

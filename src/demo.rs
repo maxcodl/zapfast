@@ -27007,6 +27007,37 @@ mod tests {
         }
     }
 
+    /// Send takes the microphone's place when a recording starts.
+    #[test]
+    fn the_round_button_stays_put_while_recording() {
+        let mut app = app();
+        app.settings.show_shortcut_hints = false;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let mut button = |recording: bool, color: egui::Color32| {
+            app.recording = recording.then(crate::audio::Recorder::rehearsal);
+            for _ in 0..30 {
+                frame_sized(&mut app, &ctx, 780.0, Vec::new());
+            }
+            let shapes = frame_sized(&mut app, &ctx, 780.0, Vec::new());
+            shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) if rect.fill == color => Some(rect.rect),
+                    _ => None,
+                })
+                .filter(|rect| (rect.width() - rect.height()).abs() < 0.1 && rect.width() > 36.0)
+                .max_by(|a, b| a.bottom().total_cmp(&b.bottom()))
+                .expect("the round button")
+        };
+        let accent = crate::theme::Palette::dark().accent;
+        let (idle, recording) = (button(false, accent), button(true, accent));
+        assert!(
+            (idle.center() - recording.center()).length() < 0.5,
+            "{idle:?} and {recording:?}"
+        );
+    }
+
     /// The recorder runs discard, time, waveform and send from left to right,
     /// with the waveform taking the space between.
     #[test]

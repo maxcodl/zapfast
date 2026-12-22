@@ -865,12 +865,25 @@ fn rehearse(stop: &AtomicBool, live: &Live, wake: &dyn Fn()) -> Result<Vec<f32>,
 }
 
 fn record(stop: &AtomicBool, live: &Live, wake: &dyn Fn()) -> Result<Vec<f32>, String> {
-    record_from(open_microphone, STALLED_MICROPHONE, stop, live, wake)
+    record_from(
+        open_microphone,
+        Microphone::failed,
+        STALLED_MICROPHONE,
+        stop,
+        live,
+        wake,
+    )
 }
+
+/// An open microphone with its channel count and sample rate.
+type Opened<M> = (M, u16, u32);
+
+/// An open microphone and the first block it delivered.
+type Heard<M> = (Opened<M>, Vec<f32>);
 
 /// Opens the microphone picked in Settings, else the default, with its channel count and sample
 /// rate.
-fn open_microphone() -> Result<(Microphone, u16, u32), String> {
+fn open_microphone() -> Result<Opened<Microphone>, String> {
     let choice = preferred().microphone;
     let microphone = Microphone::open(
         preferred::device(choice.as_deref()),
@@ -888,8 +901,9 @@ fn open_microphone() -> Result<(Microphone, u16, u32), String> {
 /// for the device to open, and this one waits for it with a timeout: a
 /// device that stalls without reporting an error cannot keep a stop or the
 /// stall limit from ending the recording.
-fn record_from<M: Iterator<Item = f32>>(
-    open: impl FnOnce() -> Result<(M, u16, u32), String> + Send + 'static,
+fn record_from<M: Iterator<Item = f32> + 'static>(
+    open: impl FnMut() -> Result<Opened<M>, String> + Send + 'static,
+    failed: fn(&mut M) -> bool,
     stalled: Duration,
     stop: &AtomicBool,
     live: &Live,
@@ -903,16 +917,18 @@ fn record_from<M: Iterator<Item = f32>>(
         std::thread::Builder::new()
             .name("voice-microphone".to_owned())
             .spawn(move || {
-                let (mut microphone, channels, rate) = match open() {
-                    Ok(opened) => opened,
-                    Err(error) => {
-                        let _ = opened_tx.send(Err(error));
-                        return;
-                    }
-                };
+                let ((mut microphone, channels, rate), first) =
+                    match first_sound(open, failed, WAKING_MICROPHONE, &done) {
+                        Ok(Some(heard)) => heard,
+                        Ok(None) => return,
+                        Err(error) => {
+                            let _ = opened_tx.send(Err(error));
+                            return;
+                        }
+                    };
                 let _ = opened_tx.send(Ok((channels, rate)));
-                // 10 ms blocks: a stop drops at most the block still being read.
-                let block = (chunk_len(channels, rate) / 5).max(1);
+                let _ = samples_tx.send(first);
+                let block = block_len(channels, rate);
                 read_microphone(&mut microphone, block, &done, &samples_tx);
             })
             .map_err(|error| format!("Could not start recording: {error}"))?;
@@ -926,7 +942,7 @@ fn record_from<M: Iterator<Item = f32>>(
             }
             Ok(Err(error)) => break Err(error),
             Err(mpsc::RecvTimeoutError::Timeout) if !stop.load(Ordering::Relaxed) => {}
-            // Stopped before the microphone was open.
+            // Stopped before the microphone delivered anything.
             Err(mpsc::RecvTimeoutError::Timeout) => break Ok((Vec::new(), 1, voice::RATE)),
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 break Err("Could not open the microphone".to_owned());
@@ -944,6 +960,66 @@ fn record_from<M: Iterator<Item = f32>>(
 /// Samples in 50 ms of interleaved audio: one loudness for the live bars.
 fn chunk_len(channels: u16, rate: u32) -> usize {
     (rate as usize * usize::from(channels) / 20).max(1)
+}
+
+/// Samples in 10 ms: a stop drops at most the block still being read.
+fn block_len(channels: u16, rate: u32) -> usize {
+    (chunk_len(channels, rate) / 5).max(1)
+}
+
+/// How long an open microphone may take to deliver its first sound.
+const WAKING_MICROPHONE: Duration = Duration::from_secs(10);
+
+/// The pause before a microphone lost while waking is opened again.
+const REOPEN_MICROPHONE: Duration = Duration::from_millis(250);
+
+/// Opens the microphone and waits for its first block, which it returns with
+/// it, or `None` once `done`.
+///
+/// A Bluetooth headset can drop the input just opened while it switches from
+/// music to its call profile, and come back in another format, so one that
+/// `failed` before it delivered anything is opened again until `waking` is
+/// over. Only the first open's error is reported at once.
+fn first_sound<M: Iterator<Item = f32>>(
+    mut open: impl FnMut() -> Result<Opened<M>, String>,
+    failed: fn(&mut M) -> bool,
+    waking: Duration,
+    done: &AtomicBool,
+) -> Result<Option<Heard<M>>, String> {
+    let mut current = Some(open()?);
+    let opened = Instant::now();
+    let mut refused = None;
+    while !done.load(Ordering::Relaxed) {
+        if let Some((mut microphone, channels, rate)) = current.take() {
+            let block = block_len(channels, rate);
+            let first: Vec<f32> = microphone.by_ref().take(block).collect();
+            if !first.is_empty() {
+                return Ok(Some(((microphone, channels, rate), first)));
+            }
+            if failed(&mut microphone) {
+                log::warn!("recording: the microphone was lost before any sound, opening it again");
+            } else {
+                current = Some((microphone, channels, rate));
+            }
+        } else {
+            match open() {
+                Ok(again) => {
+                    refused = None;
+                    current = Some(again);
+                }
+                Err(error) => refused = Some(error),
+            }
+        }
+        if opened.elapsed() >= waking {
+            return Err(refused.unwrap_or_else(|| "The microphone sent no sound".to_owned()));
+        }
+        std::thread::sleep(if current.is_some() {
+            POLL_MICROPHONE
+        } else {
+            REOPEN_MICROPHONE
+        });
+    }
+    Ok(None)
 }
 
 /// How long the microphone may go without a sample before the recording ends.
@@ -1229,8 +1305,8 @@ mod tests {
 
     /// Runs `record_from` on a thread, stopping it after `stop_after`, and
     /// hands back what it returns and when, or `None` if it never does.
-    fn record_in_thread<M: Iterator<Item = f32>>(
-        open: impl FnOnce() -> Result<(M, u16, u32), String> + Send + 'static,
+    fn record_in_thread<M: Iterator<Item = f32> + 'static>(
+        open: impl FnMut() -> Result<Opened<M>, String> + Send + 'static,
         stalled: Duration,
         stop_after: Option<Duration>,
     ) -> Option<(Result<Vec<f32>, String>, Duration)> {
@@ -1241,7 +1317,7 @@ mod tests {
             let stop = Arc::clone(&stop);
             std::thread::spawn(move || {
                 let levels = Live::default();
-                let recorded = record_from(open, stalled, &stop, &levels, &|| {});
+                let recorded = record_from(open, |_| false, stalled, &stop, &levels, &|| {});
                 let _ = done.send((recorded, started.elapsed()));
             });
         }
@@ -1275,7 +1351,7 @@ mod tests {
     /// Opens a mono 48 kHz [`Stalling`] microphone.
     fn stalling_microphone(
         samples: usize,
-    ) -> impl FnOnce() -> Result<(Stalling, u16, u32), String> + Send + 'static {
+    ) -> impl FnMut() -> Result<Opened<Stalling>, String> + Send + 'static {
         move || Ok((Stalling { left: samples }, 1, voice::RATE))
     }
 
@@ -1313,6 +1389,109 @@ mod tests {
             recorded.unwrap_err(),
             "The microphone did not record any audio"
         );
+    }
+
+    /// A microphone that delivers `left` samples, or is lost before any.
+    struct Waking {
+        left: usize,
+        lost: bool,
+    }
+
+    impl Iterator for Waking {
+        type Item = f32;
+
+        fn next(&mut self) -> Option<f32> {
+            self.left = self.left.checked_sub(1)?;
+            Some(0.25)
+        }
+    }
+
+    #[test]
+    fn a_microphone_lost_before_any_sound_is_opened_again() {
+        // A Bluetooth headset switching to its call profile: lost, then not
+        // there, then back at another rate.
+        let mut opens = 0;
+        let open = move || {
+            opens += 1;
+            match opens {
+                1 => Ok((
+                    Waking {
+                        left: 0,
+                        lost: true,
+                    },
+                    2,
+                    48_000,
+                )),
+                2 => Err("No microphone available".to_owned()),
+                _ => Ok((
+                    Waking {
+                        left: 16_000,
+                        lost: false,
+                    },
+                    1,
+                    16_000,
+                )),
+            }
+        };
+        let live = Live::default();
+        let recorded = record_from(
+            open,
+            |microphone| microphone.lost,
+            Duration::from_millis(50),
+            &AtomicBool::new(false),
+            &live,
+            &|| {},
+        );
+        assert!(live.began.get().is_some());
+        let seconds = recorded.expect("recorded").len() as f32 / voice::RATE as f32;
+        assert!((0.95..1.05).contains(&seconds), "{seconds} s");
+    }
+
+    #[test]
+    fn a_microphone_that_never_delivers_sound_says_so() {
+        let waking = Duration::from_millis(30);
+        let done = AtomicBool::new(false);
+        let silent = first_sound(
+            || {
+                Ok((
+                    Waking {
+                        left: 0,
+                        lost: false,
+                    },
+                    1,
+                    voice::RATE,
+                ))
+            },
+            |microphone| microphone.lost,
+            waking,
+            &done,
+        );
+        assert_eq!(
+            silent.err().as_deref(),
+            Some("The microphone sent no sound")
+        );
+        let mut opens = 0;
+        let gone = first_sound(
+            || {
+                opens += 1;
+                if opens == 1 {
+                    Ok((
+                        Waking {
+                            left: 0,
+                            lost: true,
+                        },
+                        1,
+                        voice::RATE,
+                    ))
+                } else {
+                    Err("No microphone available".to_owned())
+                }
+            },
+            |microphone| microphone.lost,
+            waking,
+            &done,
+        );
+        assert_eq!(gone.err().as_deref(), Some("No microphone available"));
     }
 
     #[test]
@@ -1364,7 +1543,8 @@ mod tests {
             let stop = Arc::clone(&stop);
             std::thread::spawn(move || {
                 let levels = Live::default();
-                let recorded = record_from(open, STALLED_MICROPHONE, &stop, &levels, &|| {});
+                let recorded =
+                    record_from(open, |_| false, STALLED_MICROPHONE, &stop, &levels, &|| {});
                 let _ = done.send((recorded, levels.levels.into_inner().unwrap().len()));
             });
         }
