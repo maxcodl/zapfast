@@ -67,6 +67,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmRemoveStickerPack { .. } => 380.0,
                 Dialog::StickerPack => 420.0,
                 Dialog::StickerMaker => 400.0,
+                Dialog::Icons => 560.0_f32.min((ui.ctx().content_rect().width() - 64.0).max(180.0)),
                 Dialog::Forward { .. } => {
                     let width = ui.ctx().content_rect().width();
                     (width * 0.6)
@@ -107,6 +108,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::AllMedia => super::all_media::show(app, ui),
                 Dialog::Document => super::document::show(app, ui),
                 Dialog::Pins(chat) => super::pins::show(app, ui, &chat),
+                Dialog::Icons => super::icons::show(app, ui),
                 Dialog::About => about(app, ui),
                 Dialog::ConfirmUnlink => confirm_unlink(app, ui),
                 Dialog::ConfirmRemoveAccount(id) => confirm_remove(app, ui, id),

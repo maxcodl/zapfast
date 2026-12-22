@@ -14,6 +14,7 @@ pub mod dialogs;
 pub mod document;
 pub(crate) mod focus;
 mod glass;
+pub mod icons;
 pub mod image_editor;
 pub mod image_preview;
 pub mod info;
@@ -1211,18 +1212,18 @@ fn windows_caption(
         egui::pos2(corner.x, window.top() + theme::TOP_BAR_HEIGHT),
     );
     let (resize, resize_label) = if maximized {
-        (Icon::Copy, labels.restore)
+        (Icon::WindowRestore, labels.restore)
     } else {
-        (Icon::Square, labels.maximize)
+        (Icon::WindowMaximize, labels.maximize)
     };
     let buttons = [
         (
-            Icon::Minus,
+            Icon::WindowMinimize,
             labels.minimize,
             ViewportCommand::Minimized(true),
         ),
         (resize, resize_label, ViewportCommand::Maximized(!maximized)),
-        (Icon::X, labels.close, ViewportCommand::Close),
+        (Icon::WindowClose, labels.close, ViewportCommand::Close),
     ];
     egui::Area::new(egui::Id::unique(WINDOWS_CAPTION))
         .fixed_pos(area.min)

@@ -10,7 +10,7 @@ use crate::chat_theme::ChatTheme;
 use crate::i18n::Locale;
 use crate::model::{Action, Dialog, Page};
 use crate::privacy::{PrivacyChoice, PrivacyKind};
-use crate::settings::{Settings, ThemeChoice, WallpaperColor};
+use crate::settings::{DeletedMark, Settings, ThemeChoice, WallpaperColor};
 use crate::theme::{self, Icon, Palette};
 use crate::wallpaper;
 
@@ -492,6 +492,19 @@ fn sections(app: &App) -> Vec<Section> {
         roundness_slider,
     );
     appearance.row(translated(locale, "Language"), "", language_picker);
+    appearance.row(
+        translated(locale, "Icons"),
+        translated(
+            locale,
+            "Ready-made packs, or your own SVG for any icon in the app.",
+        ),
+        move |ui, app| {
+            let label = app.settings.icon_pack.label(app.locale);
+            if page_button(ui, &palette, &label).clicked() {
+                app.actions.push(Action::ShowDialog(Dialog::Icons));
+            }
+        },
+    );
     // macOS keeps its own traffic lights over ZapFast's headers.
     if cfg!(any(windows, target_os = "linux")) {
         appearance.switch(
@@ -590,6 +603,38 @@ fn sections(app: &App) -> Vec<Section> {
             }
         },
     );
+    chats.row(
+        translated(locale, "Deleted mark"),
+        translated(
+            locale,
+            "The icon beside the time of a message its sender deleted, or your own text.",
+        ),
+        deleted_mark_buttons,
+    );
+    if app.settings.deleted_mark == DeletedMark::Text {
+        chats.row(
+            translated(locale, "Deleted text"),
+            translated(
+                locale,
+                "A word or an emoji. Leave it empty for \"deleted\".",
+            ),
+            move |ui, app| {
+                let hint = crate::i18n::gettext(app.locale, "deleted");
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut app.settings.deleted_text)
+                        .align(egui::Align2::LEFT_CENTER)
+                        .font(theme::regular(13.0))
+                        .text_color(palette.text)
+                        .hint_text(hint)
+                        .char_limit(24)
+                        .desired_width(MENU_WIDTH),
+                );
+                if response.changed() {
+                    app.actions.push(Action::SettingsChanged);
+                }
+            },
+        );
+    }
     chats.row(
         translated(locale, "Locked chats code"),
         translated(
@@ -1761,6 +1806,63 @@ fn image_buttons(app: &mut App, ui: &mut egui::Ui, width: f32) {
 }
 
 /// A wallpaper colour's name in the interface language.
+/// One square button per mark for a kept deleted message, the chosen one lit.
+fn deleted_mark_buttons(ui: &mut egui::Ui, app: &mut App) {
+    const SIDE: f32 = 30.0;
+    let palette = app.palette;
+    ui.allocate_ui_with_layout(
+        vec2((SIDE + 4.0) * DeletedMark::ALL.len() as f32 - 4.0, SIDE),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for mark in DeletedMark::ALL {
+                let chosen = app.settings.deleted_mark == mark;
+                let label = mark.label(app.locale);
+                let (rect, response) =
+                    ui.allocate_exact_size(Vec2::splat(SIDE), egui::Sense::click());
+                if chosen || response.hovered() {
+                    let fill = if chosen {
+                        palette.accent
+                    } else {
+                        palette.outline
+                    };
+                    ui.painter().rect_filled(rect, 8.0, fill);
+                }
+                let color = if chosen {
+                    palette.on_accent
+                } else {
+                    palette.secondary
+                };
+                let has_own = app.own_icons.contains(theme::icons::name(Icon::Deleted));
+                let icon = match mark.icon() {
+                    Some(Icon::Deleted) if !has_own => Icon::Plus,
+                    icon => icon.unwrap_or(Icon::Pencil),
+                };
+                theme::paint_icon(ui, icon, rect, 16.0, color);
+                theme::reveal_focus(&response);
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::RadioButton,
+                        ui.is_enabled(),
+                        chosen,
+                        label.as_ref(),
+                    )
+                });
+                if !response.on_hover_text(label.as_ref()).clicked() {
+                    continue;
+                }
+                // Picking a file chooses it; a second click picks another.
+                if mark == DeletedMark::Own && (chosen || !has_own) {
+                    app.actions.push(Action::ImportIcon(Icon::Deleted));
+                } else {
+                    app.settings.deleted_mark = mark;
+                    app.actions.push(Action::SettingsChanged);
+                }
+            }
+        },
+    );
+}
+
 fn wallpaper_label(locale: Locale, color: WallpaperColor) -> String {
     match color {
         WallpaperColor::Theme => {

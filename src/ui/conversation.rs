@@ -17,6 +17,7 @@ use crate::model::{
     Action, Chat, ChatActivity, ChatId, Content, Delivery, Dialog, LinkPreview, Media, MediaState,
     Message, PickerTab, Scroll,
 };
+use crate::settings::DeletedMark;
 use crate::theme::{self, Icon, Palette};
 use crate::wallpaper;
 
@@ -3084,6 +3085,8 @@ struct View<'a> {
     /// The chat's loaded messages, for the pictures of the ones quoted.
     messages: &'a [Message],
     me: Option<&'a str>,
+    deleted_mark: DeletedMark,
+    deleted_text: &'a str,
     auto_download: bool,
     connected: bool,
     account_receipts_off: bool,
@@ -3123,6 +3126,16 @@ struct View<'a> {
     copy_rows: Option<&'a std::sync::Mutex<Vec<crate::transcript::Row>>>,
     /// How far this chat's downloading attachments have got, by message.
     download_progress: Option<&'a HashMap<String, u8>>,
+}
+
+impl View<'_> {
+    fn footer_style(&self) -> FooterStyle<'_> {
+        FooterStyle {
+            locale: self.locale,
+            deleted_mark: self.deleted_mark,
+            deleted_text: self.deleted_text,
+        }
+    }
 }
 
 /// How far `message`'s attachment download has got, once the worker has said.
@@ -3346,16 +3359,64 @@ fn pin_notice_label(
         .replace("{}", &names(&row.pinner.sender, None))
 }
 
-/// The words before a message's time: that its sender deleted it and this
-/// copy was kept, or that it was edited.
-fn footer_words(locale: crate::i18n::Locale, message: &Message) -> Option<String> {
-    if message.kept_deleted {
-        Some(crate::i18n::gettext(locale, "deleted").into_owned())
-    } else {
-        message
-            .edited
-            .then(|| crate::i18n::gettext(locale, "edited").into_owned())
+/// How the footer says what its marks say: the language, and the reader's own
+/// mark for a message its sender deleted.
+#[derive(Clone, Copy, Default)]
+struct FooterStyle<'a> {
+    locale: crate::i18n::Locale,
+    deleted_mark: DeletedMark,
+    deleted_text: &'a str,
+}
+
+impl FooterStyle<'_> {
+    /// The word before a message's time: the reader's own for one its sender
+    /// deleted and this copy kept, or that it was edited.
+    fn word(self, message: &Message) -> Option<String> {
+        if !message.kept_deleted {
+            return message
+                .edited
+                .then(|| crate::i18n::gettext(self.locale, "edited").into_owned());
+        }
+        if self.deleted_mark != DeletedMark::Text {
+            return None;
+        }
+        let own = self.deleted_text.trim();
+        Some(if own.is_empty() {
+            crate::i18n::gettext(self.locale, "deleted").into_owned()
+        } else {
+            own.to_owned()
+        })
     }
+
+    /// The icon that takes a mark's slot instead of a word.
+    fn deleted_icon(self, message: &Message) -> Option<Icon> {
+        message
+            .kept_deleted
+            .then(|| self.deleted_mark.icon())
+            .flatten()
+    }
+}
+
+/// Paints the deleted mark around `center`, on the clock's middle, and
+/// says what it means on hover and to screen readers.
+fn paint_deleted_mark(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    icon: Icon,
+    center: egui::Pos2,
+    color: Color32,
+) {
+    let rect = Rect::from_center_size(center, Vec2::splat(FOOTER_MARK));
+    theme::paint_icon(ui, icon, rect, FOOTER_MARK, color);
+    let response = ui.interact(
+        rect.expand(2.0),
+        ui.scope_id().with(("deleted-mark", &message.id)),
+        Sense::hover(),
+    );
+    let hint = crate::i18n::gettext(view.locale, "Deleted by the sender, kept here");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, hint.as_ref()));
+    response.on_hover_text(hint);
 }
 
 /// The pins the line under the header shows: one that has run out its seven
@@ -3574,6 +3635,8 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         chat,
         messages: &conversation.messages,
         me: app.me.as_deref(),
+        deleted_mark: app.settings.deleted_mark,
+        deleted_text: &app.settings.deleted_text,
         auto_download: app.auto_download_in(&chat.id),
         connected: app.link.is_connected(),
         account_receipts_off: app.account_receipts_off,
@@ -6504,7 +6567,7 @@ fn bubble_frame(
         // An album's footer is its last member's, marks included.
         let starred = view.starred.is_some_and(|ids| ids.contains(&last.id));
         let pinned = view.pins.is_some_and(|ids| ids.contains(&last.id));
-        let reserve = footer_width(ui, view.locale, last, starred, pinned);
+        let reserve = footer_width(ui, view.footer_style(), last, starred, pinned);
         let settled = album
             .map(|_| CARD_WIDTH.min(cap))
             .or_else(|| settled_width(ui, view, message, cap));
@@ -7049,7 +7112,7 @@ fn natural_text_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f3
     let last = laid.galley.rows.last().map_or(0.0, |row| row.row.size.x);
     let starred = view.starred.is_some_and(|ids| ids.contains(&message.id));
     let pinned = view.pins.is_some_and(|ids| ids.contains(&message.id));
-    let reserve = footer_width(ui, view.locale, message, starred, pinned);
+    let reserve = footer_width(ui, view.footer_style(), message, starred, pinned);
     Some(if last + 8.0 + reserve <= cap {
         widest.max(last + 8.0 + reserve)
     } else {
@@ -7518,14 +7581,14 @@ fn clock_width(ui: &egui::Ui, message: &Message) -> f32 {
 /// Width of the message footer, including the room its marks take.
 fn footer_width(
     ui: &egui::Ui,
-    locale: crate::i18n::Locale,
+    style: FooterStyle<'_>,
     message: &Message,
     starred: bool,
     pinned: bool,
 ) -> f32 {
     let font = theme::regular(11.0);
     let time = clock_width(ui, message);
-    let edited = if let Some(marks) = footer_words(locale, message) {
+    let edited = if let Some(marks) = style.word(message) {
         ui.painter()
             .layout_no_wrap(marks, font, Color32::WHITE)
             .size()
@@ -7537,7 +7600,7 @@ fn footer_width(
     let not_sent = if not_sent(message) {
         ui.painter()
             .layout_no_wrap(
-                crate::i18n::gettext(locale, "Not sent").into_owned(),
+                crate::i18n::gettext(style.locale, "Not sent").into_owned(),
                 theme::medium(11.0),
                 Color32::WHITE,
             )
@@ -7550,8 +7613,11 @@ fn footer_width(
     // Only a message that carries a mark reserves its slot, as WhatsApp does:
     // a plain footer is the clock and the ticks alone. Starring or pinning
     // grows that bubble's footer by one slot each.
-    let marks =
-        if starred { FOOTER_MARK_SLOT } else { 0.0 } + if pinned { FOOTER_MARK_SLOT } else { 0.0 };
+    let marks = [starred, pinned, style.deleted_icon(message).is_some()]
+        .into_iter()
+        .filter(|shown| *shown)
+        .count() as f32
+        * FOOTER_MARK_SLOT;
     time + edited + not_sent + if message.from_me { 19.0 } else { 0.0 } + marks
 }
 
@@ -7632,9 +7698,16 @@ fn footer_over_picture(
 ) {
     let palette = &view.palette;
     let font = theme::regular(11.0);
-    let time =
-        ui.painter()
-            .layout_no_wrap(crate::util::clock(message.timestamp), font, Color32::WHITE);
+    let time = ui.painter().layout_no_wrap(
+        crate::util::clock(message.timestamp),
+        font.clone(),
+        Color32::WHITE,
+    );
+    let word = view
+        .footer_style()
+        .word(message)
+        .map(|word| ui.painter().layout_no_wrap(word, font, Color32::WHITE));
+    let deleted = view.footer_style().deleted_icon(message);
     let failed = not_sent(message).then(|| {
         ui.painter().layout_no_wrap(
             crate::i18n::gettext(view.locale, "Not sent").into_owned(),
@@ -7643,9 +7716,13 @@ fn footer_over_picture(
         )
     });
     let tick_width = if message.from_me { 19.0 } else { 0.0 };
-    let marks =
-        if starred { FOOTER_MARK_SLOT } else { 0.0 } + if pinned { FOOTER_MARK_SLOT } else { 0.0 };
+    let marks = [starred, pinned, deleted.is_some()]
+        .into_iter()
+        .filter(|shown| *shown)
+        .count() as f32
+        * FOOTER_MARK_SLOT;
     let width = time.size().x
+        + word.as_ref().map_or(0.0, |galley| galley.size().x + 4.0)
         + failed.as_ref().map_or(0.0, |galley| galley.size().x + 6.0)
         + tick_width
         + marks;
@@ -7701,6 +7778,19 @@ fn footer_over_picture(
         );
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, hint.as_ref()));
         response.on_hover_text(hint);
+    }
+    if let Some(icon) = deleted {
+        x -= FOOTER_MARK_SLOT;
+        let center = pos2(x + FOOTER_MARK / 2.0, row.center().y);
+        paint_deleted_mark(ui, view, message, icon, center, Color32::WHITE);
+    }
+    if let Some(word) = word {
+        x -= word.size().x + 4.0;
+        ui.painter().galley(
+            pos2(x, row.center().y - word.size().y / 2.0),
+            word,
+            Color32::WHITE,
+        );
     }
     if pinned {
         x -= FOOTER_MARK_SLOT;
@@ -7798,7 +7888,10 @@ fn footer(
         font.clone(),
         palette.secondary,
     );
-    let edited = footer_words(view.locale, message)
+    let deleted = view.footer_style().deleted_icon(message);
+    let edited = view
+        .footer_style()
+        .word(message)
         .map(|marks| ui.painter().layout_no_wrap(marks, font, palette.dim));
     // A red dot alone does not say what went wrong or what to do. The word
     // uses the text colour: the danger red on an outgoing bubble is too faint
@@ -7846,6 +7939,11 @@ fn footer(
         rect.center().y - 7.5..=rect.center().y + 7.5,
     );
     status_opens_info(ui, view, message, status, actions);
+    if let Some(icon) = deleted {
+        x -= FOOTER_MARK_SLOT;
+        let center = pos2(x + FOOTER_MARK / 2.0, rect.center().y);
+        paint_deleted_mark(ui, view, message, icon, center, palette.secondary);
+    }
     if pinned {
         // Left of the clock, in the room `footer_width` counted for it.
         x -= FOOTER_MARK_SLOT;
@@ -8286,6 +8384,8 @@ pub(crate) fn list_menu(
         chat,
         messages: &[],
         me: app.me.as_deref(),
+        deleted_mark: app.settings.deleted_mark,
+        deleted_text: &app.settings.deleted_text,
         auto_download: app.auto_download_in(&chat.id),
         connected: app.link.is_connected(),
         poll_voting: &app.poll_voting,
@@ -14503,9 +14603,9 @@ END:VCARD"
             |ui| {
                 let message = crate::archive::tests::message("1@s.whatsapp.net", "m1", 0, false);
                 clock = clock_width(ui, &message);
-                plain = footer_width(ui, crate::i18n::Locale::default(), &message, false, false);
-                pinned = footer_width(ui, crate::i18n::Locale::default(), &message, false, true);
-                both = footer_width(ui, crate::i18n::Locale::default(), &message, true, true);
+                plain = footer_width(ui, FooterStyle::default(), &message, false, false);
+                pinned = footer_width(ui, FooterStyle::default(), &message, false, true);
+                both = footer_width(ui, FooterStyle::default(), &message, true, true);
             },
         );
         output.textures_delta.clear();
@@ -14588,10 +14688,9 @@ END:VCARD"
                 let from_them = crate::archive::tests::message("1@s.whatsapp.net", "m1", 0, false);
                 let from_me = crate::archive::tests::message("1@s.whatsapp.net", "m1", 0, true);
                 clock = clock_width(ui, &from_them);
-                incoming =
-                    footer_width(ui, crate::i18n::Locale::default(), &from_them, false, false);
-                starred = footer_width(ui, crate::i18n::Locale::default(), &from_them, true, false);
-                own = footer_width(ui, crate::i18n::Locale::default(), &from_me, false, false);
+                incoming = footer_width(ui, FooterStyle::default(), &from_them, false, false);
+                starred = footer_width(ui, FooterStyle::default(), &from_them, true, false);
+                own = footer_width(ui, FooterStyle::default(), &from_me, false, false);
             },
         );
         output.textures_delta.clear();
@@ -15120,6 +15219,8 @@ END:VCARD"
             chat: &chat,
             messages: &[],
             me: None,
+            deleted_mark: app.settings.deleted_mark,
+            deleted_text: &app.settings.deleted_text,
             auto_download: app.settings.auto_download,
             connected: false,
             poll_voting: &app.poll_voting,
@@ -15174,6 +15275,72 @@ END:VCARD"
                 output.shapes.len()
             };
             assert_eq!(shapes(true), shapes(false) + 1, "a star paints one mark");
+        });
+    }
+
+    /// A kept message's mark takes one slot as an icon, on the clock's middle,
+    /// or the reader's word in its place, in the bubble and over a picture.
+    #[test]
+    fn a_kept_deleted_message_shows_the_readers_mark() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        with_still_view(|view| {
+            let mut message = crate::archive::tests::message("1@s.whatsapp.net", "m1", 0, false);
+            let mut widths = Vec::new();
+            for (kept, mark, text) in [
+                (false, DeletedMark::Trash, ""),
+                (true, DeletedMark::Trash, ""),
+                (true, DeletedMark::Text, " "),
+                (true, DeletedMark::Text, "gone for good"),
+            ] {
+                message.kept_deleted = kept;
+                let style = FooterStyle {
+                    deleted_mark: mark,
+                    deleted_text: text,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    widths.push(footer_width(ui, style, &message, false, false));
+                });
+                output.textures_delta.clear();
+            }
+            assert!(
+                (widths[1] - widths[0] - FOOTER_MARK_SLOT).abs() < 0.5,
+                "{widths:?}"
+            );
+            assert!(widths[2] > widths[0] + 4.0, "an empty word is ours");
+            assert!(widths[3] > widths[2], "{widths:?}");
+
+            for over_picture in [false, true] {
+                let mut painted = |kept: bool| {
+                    message.kept_deleted = kept;
+                    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        if over_picture {
+                            let picture = Rect::from_min_size(egui::Pos2::ZERO, vec2(240.0, 180.0));
+                            let actions = &mut Vec::new();
+                            footer_over_picture(ui, view, &message, picture, false, false, actions);
+                        } else {
+                            footer(ui, view, &message, None, false, false, &mut Vec::new());
+                        }
+                    });
+                    output.textures_delta.clear();
+                    let row = ctx
+                        .data(|data| data.get_temp::<Rect>(footer_id(&message.chat, &message.id)));
+                    (output.shapes, row.expect("the footer's place"))
+                };
+                let (plain, _) = painted(false);
+                let (marked, row) = painted(true);
+                assert_eq!(marked.len(), plain.len() + 1, "one mark");
+                assert!(
+                    marked.iter().any(|shape| {
+                        let mark = shape.shape.visual_bounding_rect();
+                        (mark.height() - FOOTER_MARK).abs() < 1.5
+                            && (mark.center().y - row.center().y).abs() <= 0.5
+                            && mark.left() >= row.left() - FOOTER_MARK_SLOT - 0.5
+                    }),
+                    "the icon sits on the clock's middle, one slot before it at most"
+                );
+            }
         });
     }
 
@@ -15260,7 +15427,7 @@ END:VCARD"
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             widths.push(footer_width(
                 ui,
-                crate::i18n::Locale::default(),
+                FooterStyle::default(),
                 &message,
                 false,
                 false,
@@ -15268,16 +15435,14 @@ END:VCARD"
             message.status = Delivery::Failed;
             widths.push(footer_width(
                 ui,
-                crate::i18n::Locale::default(),
+                FooterStyle::default(),
                 &message,
                 false,
                 false,
             ));
             // Only our own messages can fail to send.
             message.from_me = false;
-            widths.push(
-                footer_width(ui, crate::i18n::Locale::default(), &message, false, false) + 19.0,
-            );
+            widths.push(footer_width(ui, FooterStyle::default(), &message, false, false) + 19.0);
         });
         output.textures_delta.clear();
         assert!(widths[1] > widths[0] + 30.0, "{widths:?}");

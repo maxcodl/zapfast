@@ -409,6 +409,117 @@ impl NotificationLimit {
     }
 }
 
+/// What marks a message its sender deleted and this copy kept.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeletedMark {
+    #[default]
+    Trash,
+    Ban,
+    Cross,
+    Hidden,
+    Eraser,
+    /// The reader's own SVG.
+    Own,
+    /// [`Settings::deleted_text`].
+    Text,
+}
+
+impl DeletedMark {
+    pub const ALL: [DeletedMark; 7] = [
+        Self::Trash,
+        Self::Ban,
+        Self::Cross,
+        Self::Hidden,
+        Self::Eraser,
+        Self::Own,
+        Self::Text,
+    ];
+
+    /// The icon drawn beside the time; `None` for the reader's own text.
+    pub fn icon(self) -> Option<crate::theme::Icon> {
+        use crate::theme::Icon;
+        match self {
+            Self::Trash => Some(Icon::Trash),
+            Self::Ban => Some(Icon::Ban),
+            Self::Cross => Some(Icon::CircleX),
+            Self::Hidden => Some(Icon::EyeOff),
+            Self::Eraser => Some(Icon::Eraser),
+            Self::Own => Some(Icon::Deleted),
+            Self::Text => None,
+        }
+    }
+
+    pub fn label(self, locale: crate::i18n::Locale) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Trash => crate::i18n::gettext(locale, "Trash can"),
+            Self::Ban => crate::i18n::gettext(locale, "Crossed circle"),
+            Self::Cross => crate::i18n::gettext(locale, "Cross"),
+            Self::Hidden => crate::i18n::gettext(locale, "Hidden eye"),
+            Self::Eraser => crate::i18n::gettext(locale, "Eraser"),
+            Self::Own => crate::i18n::gettext(locale, "Your own SVG"),
+            Self::Text => crate::i18n::gettext(locale, "Your own text"),
+        }
+    }
+}
+
+/// The icons the interface is drawn with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IconPack {
+    #[default]
+    Default,
+    Bold,
+    Thin,
+    TablerBold,
+    Tabler,
+    TablerFilled,
+    PhosphorBold,
+    PhosphorFilled,
+    Material,
+    MaterialBold,
+    MaterialFilled,
+    Fluent,
+    Solar,
+}
+
+impl IconPack {
+    /// In the order they are declared: `theme::icons` finds one by its place.
+    pub const ALL: [IconPack; 13] = [
+        Self::Default,
+        Self::Bold,
+        Self::Thin,
+        Self::TablerBold,
+        Self::Tabler,
+        Self::TablerFilled,
+        Self::PhosphorBold,
+        Self::PhosphorFilled,
+        Self::Material,
+        Self::MaterialBold,
+        Self::MaterialFilled,
+        Self::Fluent,
+        Self::Solar,
+    ];
+
+    pub fn label(self, locale: crate::i18n::Locale) -> std::borrow::Cow<'static, str> {
+        match self {
+            Self::Default => crate::i18n::gettext(locale, "Default"),
+            Self::Bold => crate::i18n::gettext(locale, "Bold"),
+            Self::Thin => crate::i18n::gettext(locale, "Thin"),
+            Self::TablerBold => crate::i18n::gettext(locale, "Tabler bold"),
+            Self::Tabler => "Tabler".into(),
+            Self::TablerFilled => crate::i18n::gettext(locale, "Tabler filled"),
+            Self::PhosphorBold => crate::i18n::gettext(locale, "Phosphor bold"),
+            Self::PhosphorFilled => crate::i18n::gettext(locale, "Phosphor filled"),
+            Self::Material => crate::i18n::gettext(locale, "Material rounded"),
+            Self::MaterialBold => crate::i18n::gettext(locale, "Material bold"),
+            Self::MaterialFilled => crate::i18n::gettext(locale, "Material filled"),
+            Self::Fluent => crate::i18n::gettext(locale, "Fluent filled"),
+            Self::Solar => crate::i18n::gettext(locale, "Solar bold"),
+        }
+    }
+}
+
 /// The sound a new-message notification makes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -536,6 +647,12 @@ pub struct Settings {
     /// Keep what others sent readable here, marked, after they delete it for
     /// everyone. Nothing about it leaves this computer.
     pub keep_deleted: bool,
+    /// The icons the interface is drawn with.
+    pub icon_pack: IconPack,
+    /// What marks such a message beside its time.
+    pub deleted_mark: DeletedMark,
+    /// The reader's own text for [`DeletedMark::Text`]; blank says "deleted".
+    pub deleted_text: String,
     /// Proxy for WhatsApp, media, and updates, such as
     /// `socks5h://127.0.0.1:9050`. Empty follows `ALL_PROXY` / `HTTPS_PROXY`.
     pub proxy: String,
@@ -749,6 +866,9 @@ impl Default for Settings {
             download_folder: None,
             keep_chats_archived: true,
             keep_deleted: false,
+            icon_pack: IconPack::default(),
+            deleted_mark: DeletedMark::default(),
+            deleted_text: String::new(),
             proxy: String::new(),
             check_for_updates: true,
             download_updates_automatically: false,

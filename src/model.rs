@@ -2770,6 +2770,8 @@ pub enum Dialog {
     AllMedia,
     /// Every pinned message of a chat.
     Pins(ChatId),
+    /// The icon packs and the reader's own icons.
+    Icons,
     /// A document from a chat, read in the app.
     Document,
     About,
@@ -3726,6 +3728,14 @@ pub enum Action {
     SetFont(crate::settings::FontChoice),
     /// Picks a font file to draw the interface with.
     ImportFont,
+    /// Draws the interface with another set of icons.
+    SetIconPack(crate::settings::IconPack),
+    /// Picks an SVG file to draw in place of one icon.
+    ImportIcon(crate::theme::Icon),
+    /// Picks SVG files that replace the icons they are named after.
+    ImportIcons,
+    /// Takes the imported file of one icon away, or of all of them.
+    ResetIcons(Option<crate::theme::Icon>),
     /// Windows and Linux: draws ZapFast's own title bar and window buttons
     /// (`true`) or the desktop's. Decorations are fixed when a window is
     /// made, so the window is replaced.

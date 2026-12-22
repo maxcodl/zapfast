@@ -518,6 +518,13 @@ pub struct UnreadRow {
 }
 
 /// What came of a font import: the typeface, or why its file was refused.
+/// The icons an import replaced, and the files it could not use.
+#[derive(Default)]
+struct IconImport {
+    icons: Vec<crate::theme::Icon>,
+    refused: Vec<String>,
+}
+
 type FontImport = Result<crate::settings::FontChoice, fastframe_fonts::FontError>;
 
 pub struct App {
@@ -544,6 +551,9 @@ pub struct App {
     pub custom_themes: theme::Catalog,
     /// The font file being picked and copied, off this thread.
     font_import: Option<std::sync::mpsc::Receiver<FontImport>>,
+    icon_import: Option<std::sync::mpsc::Receiver<IconImport>>,
+    /// The names of the icons the person replaced with a file.
+    pub own_icons: HashSet<String>,
     applied_dark: Option<bool>,
     /// Reveals a new palette from the middle of the window outwards.
     theme_transition: fastframe_theme::Transition,
@@ -1724,6 +1734,8 @@ impl App {
             palette,
             custom_themes: theme::Catalog::default(),
             font_import: None,
+            icon_import: None,
+            own_icons: HashSet::new(),
             applied_dark: None,
             theme_transition: fastframe_theme::Transition::default(),
             reveal_theme_changes: !cfg!(test),
@@ -3020,6 +3032,7 @@ impl App {
             log::warn!("the chosen font cannot be used: {error}");
         }
         crate::theme::install(ctx);
+        self.apply_icons(ctx);
         // Zoom stays in the settings, so egui must not change it behind the
         // app's back: the shortcuts below go through `Action::ZoomBy`.
         ctx.options_mut(|options| {
@@ -11046,6 +11059,17 @@ impl App {
                 });
             }
             Action::ImportFont => {}
+            Action::SetIconPack(pack) => {
+                self.settings.icon_pack = pack;
+                self.mark_settings_dirty();
+                self.apply_icons(ctx);
+            }
+            Action::ImportIcon(icon) => self.import_icons(Some(icon)),
+            Action::ImportIcons => self.import_icons(None),
+            Action::ResetIcons(icon) => {
+                crate::theme::icons::reset(&self.icons_folder(), icon);
+                self.apply_icons(ctx);
+            }
             Action::SetCustomTitlebar(custom) => {
                 if self.settings.custom_titlebar != custom {
                     self.settings.custom_titlebar = custom;
@@ -12033,6 +12057,86 @@ impl App {
         self.dirs.config.join("fonts")
     }
 
+    /// Where imported icons are kept.
+    pub fn icons_folder(&self) -> PathBuf {
+        self.dirs.config.join("icons")
+    }
+
+    fn apply_icons(&mut self, ctx: &egui::Context) {
+        let folder = self.icons_folder();
+        self.own_icons = crate::theme::icons::own(&folder);
+        crate::theme::icons::apply(ctx, self.settings.icon_pack, &folder);
+    }
+
+    /// Asks for one SVG to draw as `icon`, or for several that go by name.
+    fn import_icons(&mut self, icon: Option<crate::theme::Icon>) {
+        use crate::theme::icons;
+        // One dialog at a time.
+        if self.icon_import.is_some() {
+            return;
+        }
+        let (send, receive) = std::sync::mpsc::channel();
+        self.icon_import = Some(receive);
+        let (folder, locale) = (self.icons_folder(), self.locale);
+        let waker = self.waker.clone();
+        std::thread::spawn(move || {
+            let dialog = rfd::FileDialog::new()
+                .set_title(crate::i18n::gettext(locale, "Choose SVG…"))
+                .add_filter("SVG", &["svg"]);
+            let picked = match icon {
+                Some(_) => dialog.pick_file().map(|path| vec![path]),
+                None => dialog.pick_files(),
+            };
+            let mut import = IconImport::default();
+            for path in picked.unwrap_or_default() {
+                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                let target = icon.or_else(|| {
+                    crate::theme::Icon::ALL
+                        .iter()
+                        .copied()
+                        .find(|icon| icons::name(*icon).eq_ignore_ascii_case(&stem))
+                });
+                match target.map(|icon| (icon, icons::import(&path, &folder, icon))) {
+                    Some((icon, Ok(()))) => import.icons.push(icon),
+                    _ => import.refused.push(stem.into_owned()),
+                }
+            }
+            let _ = send.send(import);
+            waker.wake();
+        });
+    }
+
+    /// Draws with imported icons once they are copied, and names the files
+    /// that were not used.
+    fn poll_icon_import(&mut self, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(import) = &self.icon_import else {
+            return;
+        };
+        match import.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {}
+            Ok(import) => {
+                if import.icons == [crate::theme::Icon::Deleted] {
+                    self.settings.deleted_mark = crate::settings::DeletedMark::Own;
+                    self.mark_settings_dirty();
+                }
+                if !import.icons.is_empty() {
+                    self.apply_icons(ctx);
+                }
+                if !import.refused.is_empty() {
+                    let message = crate::i18n::gettext(
+                        self.locale,
+                        "Not used, as they are no SVG drawing or not named after an icon: {}",
+                    )
+                    .replace("{}", &import.refused.join(", "));
+                    self.toast_error(message);
+                }
+            }
+        }
+        self.icon_import = None;
+    }
+
     /// Draws with an imported font once it is copied, or says why it cannot.
     fn poll_font_import(&mut self) {
         use std::sync::mpsc::TryRecvError;
@@ -12076,6 +12180,7 @@ impl App {
         self.handle_control_commands();
         self.poll_custom_themes();
         self.poll_font_import();
+        self.poll_icon_import(ctx);
         let wallpaper = self.account().settings.wallpaper_image.clone();
         self.wallpaper_image.sync(wallpaper.as_deref(), &self.waker);
         self.handle_notification_opens();

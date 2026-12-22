@@ -136,7 +136,13 @@ ZapFast uses [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust),
 [Inter](https://rsms.me/inter/) and
 [Nunito](https://github.com/googlefonts/nunito) typefaces and Noto Color Emoji (OFL), and
 [Lucide](https://lucide.dev) icons (ISC), also used for the chat wallpaper
-doodles. The notification sounds are [Pidgin](https://pidgin.im)'s, under the
+doodles. The optional icon packs are [Tabler](https://tabler.io/icons) and
+[Phosphor](https://phosphoricons.com) and
+[Fluent](https://github.com/microsoft/fluentui-system-icons) (MIT),
+[Material Symbols](https://fonts.google.com/icons) (Apache 2.0) and
+[Solar](https://www.figma.com/community/file/1166831539721848736) by 480 Design
+(CC BY 4.0, recoloured); see
+`assets/icons/packs/`. The notification sounds are [Pidgin](https://pidgin.im)'s, under the
 GPL-2.0 (see `assets/sounds/`).
 
 ZapFast is an unofficial client and is not affiliated with WhatsApp or Meta.

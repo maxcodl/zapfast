@@ -3984,6 +3984,28 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     });
                 }
             }
+            // The chat drawn with each pack, by its place in the list.
+            pack if pack.starts_with("pack-") => {
+                let place = pack.trim_start_matches("pack-").parse().unwrap_or(0);
+                app.settings.icon_pack = crate::settings::IconPack::ALL[place];
+                deleted_sample(app);
+            }
+            "icons" => {
+                app.page = Page::Settings;
+                app.own_icons = [crate::theme::icons::name(crate::theme::Icon::Send).into()].into();
+                app.dialog = Some(Dialog::Icons);
+            }
+            "deleted" | "deleted-text" | "settings-deleted" => {
+                deleted_sample(app);
+                if page != "deleted" {
+                    app.settings.deleted_mark = crate::settings::DeletedMark::Text;
+                    app.settings.deleted_text = "removed 🗑".into();
+                }
+                if page == "settings-deleted" {
+                    app.page = Page::Settings;
+                    app.settings_search = "deleted".into();
+                }
+            }
             "pins" => {
                 pin_sample(app);
                 app.dialog = app.open_chat.clone().map(Dialog::Pins);
@@ -4960,6 +4982,18 @@ pub fn phone_menu_popup_id() -> egui::Id {
 /// header, their marks on the bubbles, and the notice each pin leaves in the
 /// transcript. Plain text, a long line that gets cut, and emoji, so one
 /// capture covers all three.
+/// Marks what others sent in the open chat as deleted by them and kept here.
+fn deleted_sample(app: &mut App) {
+    app.settings.keep_deleted = true;
+    if let Some(chat) = app.open_chat.clone()
+        && let Some(conversation) = app.conversations.get_mut(&chat)
+    {
+        for message in &mut conversation.messages {
+            message.kept_deleted = !message.from_me;
+        }
+    }
+}
+
 fn pin_sample(app: &mut App) {
     let chat = SAMPLES[0].id;
     let now = crate::util::now();
@@ -11037,6 +11071,10 @@ mod tests {
             "updates-rtl",
             "pinned",
             "pins",
+            "icons",
+            "deleted",
+            "deleted-text",
+            "settings-deleted",
             "document",
             "document-word",
             "document-sheet",

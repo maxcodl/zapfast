@@ -144,6 +144,11 @@ name or description, in the interface language or in English.
   Nunito Bold, or a popular one installed here, such as Calibri. **Import
   font…** adds a TTF or OTF file of your own, with its bold when that file is
   beside it, and keeps a copy in the `fonts` folder next to the settings.
+- **Icons**: ready-made packs (bold and thin versions of the built-in icons,
+  Tabler, Phosphor, Material, Fluent and Solar), and your own SVG in place of any icon,
+  including the window buttons of the custom title bar. Several files at once
+  replace the icons they are named after. Icons are drawn in the theme's
+  colours, and copies are kept in the `icons` folder next to the settings.
 - **Zoom**: interface scale, also `Ctrl+Plus`, `Ctrl+Minus` and `Ctrl+0`.
 - **Language**: the interface language, or **Auto** to follow the system.
   Brazilian Portuguese, European Portuguese, German, Spanish, Italian, French,
@@ -203,9 +208,11 @@ name or description, in the interface language or in English.
   **Scheduled (N)** in the same menu lists a chat's reminders, to edit or
   cancel. Turned off, reminders stay stored and none comes due.
 - **Keep deleted messages**: off by default. When on, a message someone else
-  deletes for everyone stays readable here with **deleted** beside its time,
+  deletes for everyone stays readable here with a mark beside its time,
   and its downloaded file stays too. This happens on your computer only:
   nothing is sent to WhatsApp or to them.
+- **Deleted mark**: the icon beside such a message's time, a trash can by
+  default. Pick another icon, your own SVG file, or your own word or emoji.
 - **Keep chats archived**: on by default. When off, a new message, received or
   sent, brings an archived chat back to the list. Applies to all accounts here
   whose phone has not sent its own **Keep chats archived**; once a phone has,

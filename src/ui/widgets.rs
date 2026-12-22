@@ -497,7 +497,18 @@ pub fn ticks_in(ui: &Ui, palette: &Palette, rect: Rect, status: Delivery, plain:
         _ => plain,
     };
     let square = Rect::from_center_size(rect.center(), Vec2::splat(rect.height()));
-    paint::message_status(ui.painter(), square, mark, color);
+    let icon = match mark {
+        MessageStatus::Sending => Icon::Clock,
+        MessageStatus::Sent => Icon::Check,
+        MessageStatus::Failed => Icon::CircleAlert,
+        _ => Icon::CheckCheck,
+    };
+    // The strokes are the built-in look; a pack or an own icon replaces them.
+    if theme::icons::is_changed(ui.ctx(), icon) {
+        theme::paint_icon(ui, icon, square, square.height(), color);
+    } else {
+        paint::message_status(ui.painter(), square, mark, color);
+    }
 }
 
 /// The mark for a delivery state, if it has one: a clock while sending,

@@ -3,6 +3,7 @@
 //! The UI uses Inter's font weights and Lucide icons. [`Palette`] holds all
 //! light and dark theme colors.
 
+pub mod icons;
 pub mod typeface;
 
 use egui::{Color32, CornerRadius, Response, Sense, Stroke, Vec2};
@@ -1100,6 +1101,12 @@ fastframe_icons::icons! {
         Sun => lucide "sun",
         Tag => "tag",
         Trash => lucide "trash-2",
+        // Apart from the common icons they start as, so they change alone.
+        Deleted => "deleted",
+        WindowMinimize => "window-minimize",
+        WindowMaximize => "window-maximize",
+        WindowRestore => "window-restore",
+        WindowClose => "window-close",
         User => lucide "user",
         UserMinus => "user-minus",
         UserPlus => "user-plus",

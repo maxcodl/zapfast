@@ -50,9 +50,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, chat: &str) {
         );
         return;
     }
+    let height = widgets::dialog_scroll_height(ui);
     egui::ScrollArea::vertical()
         .id_salt(("pins", chat))
-        .max_height(widgets::dialog_scroll_height(ui))
+        .max_height(height)
+        .min_scrolled_height(height)
         .auto_shrink([false, true])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
