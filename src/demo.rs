@@ -3642,6 +3642,16 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     "Could not open the attachment: No application knows how to open \"Notes on the Engine.pdf\" (error -10814)",
                 );
             }
+            "undo" => {
+                app.toast("Chat muted");
+                let undo = app
+                    .open_chat
+                    .clone()
+                    .map(|chat| crate::model::Action::SetMuted(chat, None));
+                if let Some(toast) = app.toasts.last_mut() {
+                    toast.undo = undo;
+                }
+            }
             "delete-chat" => {
                 app.dialog = app.open_chat.clone().map(Dialog::ConfirmDeleteChat);
             }
@@ -17902,6 +17912,10 @@ mod tests {
             &ctx,
             vec![egui::Event::PointerMoved(picture.center())],
         );
+        // The released arrow grows back to its size.
+        for _ in 0..15 {
+            frame_sized(&mut app, &ctx, 780.0, vec![]);
+        }
         let shown = frame_sized(&mut app, &ctx, 780.0, vec![]);
         let buttons = controls(&shown);
         assert_eq!(buttons.len(), 2);
@@ -22839,6 +22853,135 @@ mod tests {
             (offset_after_the_button(&mut app, &ctx, &chat) - after).abs() < 0.5,
             "as far as the return-to-bottom button goes"
         );
+    }
+
+    /// One frame at `time` seconds, for watching an animation.
+    fn timed_frame(app: &mut App, ctx: &egui::Context, time: f64) {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1180.0, 780.0),
+                )),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| {
+                let ctx = ui.ctx().clone();
+                app.background_frame(&ctx);
+                app.frame_ui(ui);
+            },
+        );
+        output.textures_delta.clear();
+    }
+
+    /// The reply strip grows and shrinks over a few frames, turns back when
+    /// it is cancelled midway, and never lifts the view off the newest
+    /// message.
+    #[test]
+    fn the_reply_strip_opens_and_closes_smoothly_at_the_bottom() {
+        let (mut app, ctx, chat, _events) = typing_long_chat();
+        let quoted = app.conversations[&chat].messages[0].id.clone();
+        let mut time = 100.0;
+        let mut step = |app: &mut App, seconds: f64| {
+            time += seconds;
+            timed_frame(app, &ctx, time);
+            ctx.data(|data| {
+                data.get_temp::<egui::Rect>(crate::ui::conversation::composer_strip_id(&chat))
+            })
+            .map_or(0.0, |strip| strip.height())
+        };
+        for _ in 0..12 {
+            step(&mut app, 0.2);
+        }
+        assert!(app.at_bottom, "the test starts at the newest message");
+        app.reply_to = Some(quoted.clone().into());
+        let mut heights = Vec::new();
+        for _ in 0..14 {
+            heights.push(step(&mut app, 0.02));
+            assert!(app.at_bottom, "the newest message stays in view");
+        }
+        let full = *heights.last().unwrap();
+        assert!(full > 30.0, "{heights:?}");
+        assert!(
+            heights.windows(2).all(|pair| pair[1] >= pair[0]),
+            "{heights:?}"
+        );
+        assert!(
+            heights
+                .iter()
+                .any(|height| *height > 5.0 && *height < full - 5.0),
+            "{heights:?}"
+        );
+        app.reply_to = None;
+        for _ in 0..4 {
+            step(&mut app, 0.02);
+        }
+        let closing = step(&mut app, 0.02);
+        assert!(closing > 0.0 && closing < full, "{closing} of {full}");
+        app.reply_to = Some(quoted.into());
+        let turned = step(&mut app, 0.01);
+        assert!((turned - closing).abs() < full * 0.25, "no jump");
+        app.reply_to = None;
+        for _ in 0..14 {
+            step(&mut app, 0.02);
+            assert!(app.at_bottom);
+        }
+        assert_eq!(step(&mut app, 0.02), 0.0);
+    }
+
+    /// The return button widens to the left for the unread count.
+    #[test]
+    fn the_return_button_widens_for_the_unread_count() {
+        let (mut app, ctx, chat, _events) = typing_long_chat();
+        settle_key_scroll(&mut app, &ctx);
+        app.actions
+            .push(crate::model::Action::ScrollPage(crate::model::Scroll::Top));
+        settle_key_scroll(&mut app, &ctx);
+        assert!(!app.at_bottom);
+        let id = egui::Id::unique(("return-to-bottom", chat.as_str()));
+        let place = |ctx: &egui::Context| ctx.read_response(id).expect("the button is drawn").rect;
+        let set = |app: &mut App, unread: u32| {
+            app.chats
+                .iter_mut()
+                .find(|known| known.id == chat)
+                .unwrap()
+                .unread = unread;
+        };
+        set(&mut app, 0);
+        settle_key_scroll(&mut app, &ctx);
+        let plain = place(&ctx);
+        assert_eq!(plain.width(), 40.0);
+        set(&mut app, 7);
+        settle_key_scroll(&mut app, &ctx);
+        let wide = place(&ctx);
+        assert!(wide.width() > 60.0, "{wide:?}");
+        assert_eq!(wide.right(), plain.right(), "its right edge holds");
+    }
+
+    /// A rail page comes in over a few frames and then rests, asking for no
+    /// more of them; clicks beside the rail wait until it stands still.
+    #[test]
+    fn a_rail_page_turns_in_and_comes_to_rest() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        for step in 0..6 {
+            timed_frame(&mut app, &ctx, 100.0 + f64::from(step));
+        }
+        assert!(!crate::ui::turning(&ctx));
+        app.page = crate::model::Page::Updates;
+        timed_frame(&mut app, &ctx, 110.0);
+        assert!(crate::ui::turning(&ctx));
+        timed_frame(&mut app, &ctx, 110.1);
+        assert!(crate::ui::turning(&ctx));
+        timed_frame(&mut app, &ctx, 110.4);
+        assert!(!crate::ui::turning(&ctx));
+        // Settings keep the chat list beside them, which does not move.
+        app.page = crate::model::Page::Chats;
+        timed_frame(&mut app, &ctx, 120.0);
+        timed_frame(&mut app, &ctx, 121.0);
+        assert!(!crate::ui::turning(&ctx));
     }
 
     /// G18: the wheel still scrolls away from the end after End; the keys'
@@ -27924,6 +28067,10 @@ mod wallpaper_tests {
         assert!(!textured(&chat, doodles).is_empty(), "doodles draw over it");
 
         app.page = Page::Wallpaper;
+        // The page fades in as it arrives.
+        for _ in 0..20 {
+            render(&mut app, &ctx);
+        }
         let page = shapes(&mut app, &ctx);
         let fills = filled(&page, nord);
         assert!(

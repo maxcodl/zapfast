@@ -1012,10 +1012,7 @@ pub fn pressable(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> Response)
             response.id.with("press"),
             if held { PRESSED } else { 1.0 },
         );
-        egui::emath::TSTransform::new(
-            response.rect.center().to_vec2() * (1.0 - scale),
-            scale,
-        )
+        egui::emath::TSTransform::new(response.rect.center().to_vec2() * (1.0 - scale), scale)
     })
 }
 
@@ -1543,6 +1540,65 @@ pub fn titlebar_inset(ctx: &egui::Context) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A held button is painted smaller around its centre, keeps its place
+    /// and its click, and grows back from wherever a release catches it.
+    #[test]
+    fn a_held_button_shrinks_only_in_paint() {
+        let ctx = egui::Context::default();
+        let frame = |time: f64, events: Vec<egui::Event>| {
+            let mut drawn = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    drawn = Some(pressable(ui, |ui| {
+                        let (rect, response) =
+                            ui.allocate_exact_size(Vec2::splat(40.0), egui::Sense::click());
+                        ui.painter()
+                            .rect_filled(rect, 0.0, Color32::from_rgb(1, 2, 3));
+                        response
+                    }));
+                },
+            );
+            output.textures_delta.clear();
+            let width = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(rect) if rect.fill == Color32::from_rgb(1, 2, 3) => {
+                        Some(rect.rect.width())
+                    }
+                    _ => None,
+                })
+                .expect("the button is painted");
+            let response = drawn.expect("the button is drawn");
+            (response.rect, response.clicked(), width)
+        };
+        frame(0.0, vec![]);
+        let (place, _, width) = frame(0.1, vec![]);
+        assert_eq!(width, 40.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: place.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            0.2,
+            vec![egui::Event::PointerMoved(place.center()), press(true)],
+        );
+        let (rect, _, middle) = frame(0.26, vec![]);
+        assert_eq!(rect, place, "only the paint moves");
+        assert!(middle < 40.0 && middle > 38.0, "{middle}");
+        let (_, clicked, turned) = frame(0.27, vec![press(false)]);
+        assert!(clicked, "the click does not wait");
+        assert!((turned - middle).abs() < 0.8, "{middle} to {turned}");
+        assert_eq!(frame(1.0, vec![]).2, 40.0);
+    }
 
     /// Timers count in Inter's tabular figures whatever face draws the
     /// rest, and fall back like the interface text of their weight.

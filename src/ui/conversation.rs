@@ -2443,9 +2443,7 @@ fn send_button(
         Color32::TRANSPARENT,
         &label,
     );
-    let place = response
-        .rect
-        .translate(crate::motion::lean(ui, &response));
+    let place = response.rect.translate(crate::motion::lean(ui, &response));
     for (icon, color, shown) in [
         (Icon::Mic, palette.secondary, 1.0 - sends),
         (send, send_color, sends),
@@ -2705,7 +2703,7 @@ enum Strip {
 /// grows and shrinks, and what it says is cut off there. One that closes
 /// shows what it said last, and takes no clicks.
 fn strip_slot(app: &mut App, ui: &mut egui::Ui, chat: &str, strip: Option<Strip>) {
-    let id = egui::Id::unique(("composer-strip", chat));
+    let id = composer_strip_id(chat);
     let open = strip.is_some();
     let shown = crate::motion::glide(ui.ctx(), id, if open { 1.0 } else { 0.0 });
     // Made even while there is no strip, so the ids egui numbers after it
@@ -2731,8 +2729,10 @@ fn strip_slot(app: &mut App, ui: &mut egui::Ui, chat: &str, strip: Option<Strip>
             strip
         }
         None => {
-            ui.ctx()
-                .data_mut(|data| data.remove::<std::sync::Arc<Strip>>(last));
+            ui.ctx().data_mut(|data| {
+                data.remove::<std::sync::Arc<Strip>>(last);
+                data.remove::<Rect>(id);
+            });
             return;
         }
     };
@@ -2752,7 +2752,16 @@ fn strip_slot(app: &mut App, ui: &mut egui::Ui, chat: &str, strip: Option<Strip>
     let height = slot.cursor().top() - area.top();
     ui.ctx()
         .data_mut(|data| data.insert_temp(id.with("height"), height));
+    // Store the room it takes for interaction tests.
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(id, area.with_max_y(area.top() + height * shown));
+    });
     ui.add_space(height * shown);
+}
+
+/// Where the strip above `chat`'s composer was last drawn.
+pub(crate) fn composer_strip_id(chat: &str) -> egui::Id {
+    egui::Id::unique(("composer-strip", chat))
 }
 
 fn unavailable_reply_strip(app: &mut App, ui: &mut egui::Ui) {
@@ -2771,15 +2780,22 @@ fn unavailable_reply_strip(app: &mut App, ui: &mut egui::Ui) {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if theme::icon_button(
-                    ui, Icon::X, 16.0, palette.secondary, palette.text,
+                    ui,
+                    Icon::X,
+                    16.0,
+                    palette.secondary,
+                    palette.text,
                     crate::i18n::gettext(app.locale, "Cancel reply (Esc)").as_ref(),
-                ).clicked() {
+                )
+                .clicked()
+                {
                     app.actions.push(Action::CancelReply);
                 }
             });
         });
     });
-    ui.ctx().data_mut(|data| data.insert_temp(reply_strip_id(), strip.response.rect));
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(reply_strip_id(), strip.response.rect));
     strip_gap(ui);
 }
 

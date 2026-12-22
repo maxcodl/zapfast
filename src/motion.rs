@@ -212,8 +212,9 @@ pub(crate) mod tests {
         assert!((turned - middle).abs() < 0.25, "{middle} to {turned}");
         let (back, _) = glide_at(&ctx, 1.07, Some(0.0));
         assert!(back <= turned && turned - back < 0.25, "{turned} to {back}");
-        let (end, moving) = glide_at(&ctx, 2.0, Some(0.0));
-        assert_eq!(end, 0.0);
+        assert_eq!(glide_at(&ctx, 2.0, Some(0.0)).0, 0.0);
+        // egui draws one more frame after the last one asked for.
+        let (_, moving) = glide_at(&ctx, 2.1, Some(0.0));
         assert!(!moving, "it rests at its target");
     }
 

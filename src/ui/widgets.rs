@@ -1978,6 +1978,51 @@ fn unread_chats_label(locale: crate::i18n::Locale, label: &str, count: usize) ->
 mod tests {
     use super::*;
 
+    /// A count rolls from number to number, turns back from where it stands,
+    /// and shows at once when it first appears or stays past 99.
+    #[test]
+    fn a_count_rolls_only_when_it_changes() {
+        let ctx = egui::Context::default();
+        let frame = |time: f64, count: u32| {
+            let mut drawn = (String::new(), None);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    let number = RollingCount::new(
+                        ui,
+                        egui::Id::unique("count"),
+                        count,
+                        egui::FontId::proportional(11.0),
+                        Color32::WHITE,
+                    );
+                    drawn = (
+                        number.shown.text().to_owned(),
+                        number.next.map(|(way, next)| (way, next.text().to_owned())),
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            drawn
+        };
+        assert_eq!(frame(0.0, 5), ("5".into(), None), "not when it appears");
+        frame(0.1, 6);
+        let (shown, next) = frame(0.15, 6);
+        let (way, next) = next.expect("it is rolling");
+        assert_eq!((shown.as_str(), next.as_str()), ("5", "6"));
+        assert!(way > 0.1 && way < 0.9, "{way}");
+        let (shown, next) = frame(0.16, 5);
+        assert_eq!(shown, "5");
+        assert!((next.expect("it turns back").0 - way).abs() < 0.3);
+        assert_eq!(frame(1.0, 5), ("5".into(), None));
+        frame(1.1, 120);
+        assert_eq!(frame(2.0, 120), ("99+".into(), None));
+        assert_eq!(frame(2.1, 340), ("99+".into(), None));
+        assert_eq!(frame(2.15, 340), ("99+".into(), None), "99+ to 99+");
+    }
+
     /// A person known only by their number gets the person icon, never two
     /// of its digits (#1209); names keep their initials and groups their icon.
     #[test]
@@ -3043,8 +3088,9 @@ mod tests {
         assert_eq!(links, ("Links, 12".to_owned(), Some(Toggled::True)));
         let missed = chip_said(|ui| filter_chip(ui, &palette, "Missed", 0, false));
         assert_eq!(missed, ("Missed".to_owned(), Some(Toggled::False)));
-        let unread =
-            chip_said(|ui| unread_chip(ui, Locale::English, &palette, None, "Unread", 3, Chosen::No));
+        let unread = chip_said(|ui| {
+            unread_chip(ui, Locale::English, &palette, None, "Unread", 3, Chosen::No)
+        });
         assert_eq!(
             unread,
             ("Unread, 3 unread chats".to_owned(), Some(Toggled::False))

@@ -1455,11 +1455,7 @@ impl RowPlaces {
             .ctx()
             .data(|data| data.get_temp::<std::sync::Arc<Self>>(Self::id()))
             .filter(|before| {
-                !copy
-                    && !pointed
-                    && !app.syncing
-                    && before.list == list
-                    && pass <= before.pass + 1
+                !copy && !pointed && !app.syncing && before.list == list && pass <= before.pass + 1
             });
         Self {
             list,
@@ -2988,6 +2984,58 @@ fn voice_speed_menu(app: &mut App, ui: &mut fastframe_ui::MenuUi<'_>, chat: &Cha
 
 #[cfg(test)]
 mod tests {
+    /// Rows that make room glide, the chat that jumped up fades in at its new
+    /// place, and an order that changes back turns them where they are.
+    #[test]
+    fn rows_glide_when_the_order_changes() {
+        const ROW: f32 = 68.0;
+        let ctx = egui::Context::default();
+        let frame = |time: f64, order: [&str; 3], list: &str| {
+            let mut drawn = std::collections::HashMap::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    let pass = ui.ctx().cumulative_pass_nr();
+                    let before = ui
+                        .ctx()
+                        .data(|data| data.get_temp::<std::sync::Arc<RowPlaces>>(RowPlaces::id()))
+                        .filter(|before| before.list == list && pass <= before.pass + 1);
+                    let mut places = RowPlaces {
+                        list: list.to_owned(),
+                        pass,
+                        slots: Default::default(),
+                        before,
+                    };
+                    for (index, chat) in order.into_iter().enumerate() {
+                        let (down, shown) = places.place(ui.ctx(), chat, index, ROW);
+                        drawn.insert(chat.to_owned(), (index as f32 * ROW + down, shown));
+                    }
+                    places.keep(ui.ctx());
+                },
+            );
+            output.textures_delta.clear();
+            drawn
+        };
+        let rest = frame(0.0, ["a", "b", "c"], "all");
+        assert_eq!(rest["b"], (ROW, 1.0), "nothing moves on first load");
+        frame(0.1, ["a", "b", "c"], "all");
+        let start = frame(0.2, ["c", "a", "b"], "all");
+        assert!(start["a"].0 < ROW / 2.0, "it starts where it stood");
+        assert_eq!(start["c"].0, 0.0, "the top chat does not travel");
+        assert!(start["c"].1 < 0.5, "it fades in");
+        let middle = frame(0.26, ["c", "a", "b"], "all");
+        assert!(middle["a"].0 > 5.0 && middle["a"].0 < ROW - 5.0);
+        let turned = frame(0.27, ["a", "b", "c"], "all");
+        assert!((turned["a"].0 - middle["a"].0).abs() < ROW * 0.25);
+        let end = frame(1.0, ["a", "b", "c"], "all");
+        assert_eq!(end["a"], (0.0, 1.0));
+        let filtered = frame(1.1, ["c", "a", "b"], "unread");
+        assert_eq!(filtered["a"], (ROW, 1.0), "another list just appears");
+    }
+
     use super::*;
 
     /// The list's title is asked for by itself, in the reader's language: a
