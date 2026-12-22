@@ -66,8 +66,7 @@ pub(super) fn sticker_pack_content(pack: &wa::message::StickerPackMessage) -> Co
     }
 }
 
-/// WhatsApp accepts at most this many stickers in one pack.
-const PACK_LIMIT: usize = 60;
+use super::super::sticker_import::PACK_LIMIT;
 
 /// Zips, uploads, and builds a sticker pack message from a pack's files.
 async fn prepare_sticker_pack(

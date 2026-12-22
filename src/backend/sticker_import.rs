@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 /// stickers stay under 500 KB; a .wastickers picture may still be a PNG to
 /// convert.
 const MAX_ENTRY_BYTES: u64 = 8 * 1024 * 1024;
+/// The most stickers a pack holds: WhatsApp accepts no more in one it is sent.
+pub const PACK_LIMIT: usize = 60;
 /// The most a whole archive may inflate to, counting entries that were read
 /// and then refused.
 const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
@@ -303,13 +305,32 @@ pub fn import_signal_pack(url: &str, packs: &Path) -> Result<String, String> {
     write_pack(packs, &title, files)
 }
 
+/// The stickers a pack's `contents.json` lists, in its order, as lower-case
+/// archive names. `None` where it is not the usual WhatsApp pack description.
+fn listed_stickers(contents: &str, bytes: &[u8]) -> Option<Vec<String>> {
+    let folder = contents.strip_suffix("contents.json")?;
+    let contents: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let listed = contents["sticker_packs"]
+        .as_array()?
+        .iter()
+        .filter_map(|pack| pack["stickers"].as_array())
+        .flatten()
+        .filter_map(|sticker| sticker["image_file"].as_str())
+        .map(|file| format!("{folder}{}", file.to_lowercase()))
+        .collect();
+    Some(listed)
+}
+
 /// Imports a .wastickers or zip archive. Uses `title.txt` or the filename as title.
+/// Where the pack lists its stickers, only those are taken, in that order: an
+/// archive may also hold a small still picture of each.
 pub fn import_archive(path: &Path, packs: &Path) -> Result<String, String> {
     let file =
         std::fs::File::open(path).map_err(|error| format!("Could not open the file: {error}"))?;
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|error| format!("This file is not a sticker archive: {error}"))?;
     let mut title: Option<String> = None;
+    let mut listed: Vec<String> = Vec::new();
     let mut pictures: Vec<(String, Vec<u8>)> = Vec::new();
     let mut budget = MAX_ARCHIVE_BYTES;
     for index in 0..archive.len() {
@@ -332,6 +353,10 @@ pub fn import_archive(path: &Path, packs: &Path) -> Result<String, String> {
             }
             continue;
         }
+        if name.ends_with("contents.json") {
+            listed = listed_stickers(&name, &bytes).unwrap_or_default();
+            continue;
+        }
         let picture = [".webp", ".png", ".jpg", ".jpeg"]
             .iter()
             .any(|extension| name.ends_with(extension));
@@ -340,7 +365,13 @@ pub fn import_archive(path: &Path, packs: &Path) -> Result<String, String> {
             pictures.push((name, bytes));
         }
     }
-    pictures.sort_by(|a, b| a.0.cmp(&b.0));
+    let rank = |name: &str| listed.iter().position(|file| file == name);
+    if pictures.iter().any(|(name, _)| rank(name).is_some()) {
+        pictures.retain(|(name, _)| rank(name).is_some());
+        pictures.sort_by_key(|(name, _)| rank(name));
+    } else {
+        pictures.sort_by(|a, b| a.0.cmp(&b.0));
+    }
     let title = title
         .or_else(|| {
             path.file_stem()
@@ -472,17 +503,24 @@ pub fn pack_art(first: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
 }
 
 /// Writes pack images to a new directory named after the title.
+/// Writes `files` as a pack, or as several numbered ones where they are more
+/// than one holds, and returns the first one's name.
 fn write_pack(packs: &Path, title: &str, files: Vec<Vec<u8>>) -> Result<String, String> {
     if files.is_empty() {
         return Err("No stickers could be read from this pack".to_owned());
     }
-    let dir = unique_pack_dir(packs, title)?;
-    for (index, bytes) in files.iter().enumerate() {
-        std::fs::write(dir.join(format!("{index:03}.webp")), bytes)
-            .map_err(|error| format!("Could not write the sticker pack: {error}"))?;
+    let mut first = None;
+    for part in files.chunks(PACK_LIMIT) {
+        let dir = unique_pack_dir(packs, title)?;
+        for (index, bytes) in part.iter().enumerate() {
+            std::fs::write(dir.join(format!("{index:03}.webp")), bytes)
+                .map_err(|error| format!("Could not write the sticker pack: {error}"))?;
+        }
+        first.get_or_insert(dir);
     }
-    Ok(dir
-        .file_name()
+    Ok(first
+        .as_deref()
+        .and_then(Path::file_name)
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| title.to_owned()))
 }
@@ -717,6 +755,115 @@ mod tests {
         // Reimporting creates a separate numbered directory.
         let again = import_archive(&archive_path, &packs).expect("imports");
         assert_eq!(again, "Happy Frogs 2");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn archive_of(root: &Path, entries: &[(String, Vec<u8>)]) -> PathBuf {
+        let _ = std::fs::remove_dir_all(root);
+        std::fs::create_dir_all(root).expect("dirs");
+        let path = root.join("pack.wastickers");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).expect("creates"));
+        let plain: zip::write::FileOptions<'_, '_, ()> = zip::write::FileOptions::default();
+        for (name, bytes) in entries {
+            writer.start_file(name.as_str(), plain).expect("entry");
+            std::io::Write::write_all(&mut writer, bytes).expect("writes");
+        }
+        writer.finish().expect("finishes");
+        path
+    }
+
+    /// A still WebP `side` points wide, so each can be told apart.
+    fn still(side: u32) -> Vec<u8> {
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgba8(side, 1)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encodes");
+        webp_bytes(png).expect("converts")
+    }
+
+    #[test]
+    fn a_large_pack_leaves_its_thumbnails_out_keeps_its_order_and_is_split() {
+        let count = 61;
+        let mut entries = vec![("title.txt".to_owned(), b"Big".to_vec())];
+        // Written backwards, so neither the archive's order nor the names'
+        // (1, 10, 11, 2) is the pack's.
+        for number in (1..=count).rev() {
+            entries.push((format!("Sticker_{number}.webp"), still(number)));
+            entries.push((
+                format!("thumbnails/thumb_sticker_{number}.webp"),
+                still(200),
+            ));
+        }
+        let listed: Vec<_> = (1..=count)
+            .map(|number| serde_json::json!({"image_file": format!("Sticker_{number}.webp")}))
+            .collect();
+        let contents = serde_json::json!({"sticker_packs": [{"stickers": listed}]});
+        entries.push((
+            "contents.json".to_owned(),
+            contents.to_string().into_bytes(),
+        ));
+        let root = std::env::temp_dir().join(format!("zapfast-split-{}", std::process::id()));
+        let packs = root.join("packs");
+        let title = import_archive(&archive_of(&root, &entries), &packs).expect("imports");
+        assert_eq!(title, "Big");
+        let widths = |pack: &str| -> Vec<u32> {
+            let mut files: Vec<_> = std::fs::read_dir(packs.join(pack))
+                .expect("lists")
+                .flatten()
+                .map(|entry| entry.path())
+                .collect();
+            files.sort();
+            files
+                .iter()
+                .map(|file| image::image_dimensions(file).expect("a picture").0)
+                .collect()
+        };
+        assert_eq!(widths("Big"), (1..=60).collect::<Vec<_>>());
+        assert_eq!(widths("Big 2"), [61]);
+        assert!(!packs.join("Big 3").exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_pack_whose_list_names_none_of_its_files_is_still_imported() {
+        for contents in [
+            "not json",
+            r#"{"sticker_packs":[{"stickers":[{"image_file":"x.webp"}]}]}"#,
+        ] {
+            let entries = [
+                ("contents.json".to_owned(), contents.as_bytes().to_vec()),
+                ("01.webp".to_owned(), still(1)),
+            ];
+            let root =
+                std::env::temp_dir().join(format!("zapfast-unlisted-{}", std::process::id()));
+            let packs = root.join("packs");
+            let title = import_archive(&archive_of(&root, &entries), &packs).expect("imports");
+            assert!(packs.join(title).join("000.webp").exists());
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+
+    /// Imports the pack named by `ZAPFAST_STICKER_PACK` and says what it held.
+    #[test]
+    #[ignore = "reads a pack of your own"]
+    fn a_real_pack_imports() {
+        let path = std::env::var_os("ZAPFAST_STICKER_PACK").expect("a pack");
+        let root = std::env::temp_dir().join(format!("zapfast-real-{}", std::process::id()));
+        import_archive(Path::new(&path), &root).expect("imports");
+        for pack in std::fs::read_dir(&root).expect("lists").flatten() {
+            let (mut animated, mut still) = (0, 0);
+            for file in std::fs::read_dir(pack.path()).expect("lists").flatten() {
+                let bytes = std::fs::read(file.path()).expect("reads");
+                let decoder = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&bytes))
+                    .expect("a webp");
+                if decoder.has_animation() {
+                    animated += 1;
+                } else {
+                    still += 1;
+                }
+            }
+            eprintln!("{:?}: {animated} animated, {still} still", pack.file_name());
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 
