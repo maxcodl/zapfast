@@ -552,7 +552,12 @@ fn focus_ring(app: &App, ctx: &egui::Context) {
 
 /// Shows where dragged files will be sent.
 fn drop_target(app: &mut App, ctx: &egui::Context) {
-    if !app.dropping {
+    let shown = crate::motion::glide(
+        ctx,
+        egui::Id::unique("drop-target-shown"),
+        if app.dropping { 1.0 } else { 0.0 },
+    );
+    if shown == 0.0 {
         return;
     }
     let palette = app.palette;
@@ -564,7 +569,9 @@ fn drop_target(app: &mut App, ctx: &egui::Context) {
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .order(egui::Order::Foreground)
         .interactable(false)
+        .fade_in(false)
         .show(ctx, |ui| {
+            ui.set_opacity(shown);
             Frame::new()
                 .fill(palette.overlay)
                 .stroke(Stroke::new(2.0, palette.accent))
