@@ -1172,6 +1172,101 @@ pub(crate) fn caption_room(ctx: &egui::Context, rect: egui::Rect, min_content: f
     }
 }
 
+const WINDOWS_CAPTION: &str = "zapfast-caption";
+
+/// Windows' caption buttons, in the room `theme::caption_footprint` keeps for
+/// them. The crate's own fill the header from top to bottom when hovered,
+/// which is a tall block of red in one as high as ours. These light a plate
+/// the size of the rail's, on the header's centre line, and still take clicks
+/// over the whole height, so a pointer thrown into the corner of a maximized
+/// window closes it.
+fn windows_caption(
+    ui: &egui::Ui,
+    palette: &theme::Palette,
+    labels: &fastframe_titlebar::Labels<'_>,
+) {
+    use egui::ViewportCommand;
+    const WIDTH: f32 = 36.0;
+    const PLATE: f32 = 32.0;
+    let ctx = ui.ctx();
+    let footprint = theme::caption_footprint(ctx);
+    if footprint.right <= 0.0 {
+        return;
+    }
+    let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+    // The window's resize border, which a maximized one does not have.
+    let inset = if maximized {
+        0.0
+    } else {
+        footprint.right - 3.0 * WIDTH
+    };
+    let window = ctx.content_rect();
+    let corner = window.right_top() + vec2(-inset, inset);
+    let area = egui::Rect::from_min_max(
+        egui::pos2(corner.x - 3.0 * WIDTH, corner.y),
+        egui::pos2(corner.x, window.top() + theme::TOP_BAR_HEIGHT),
+    );
+    let (resize, resize_label) = if maximized {
+        (Icon::Copy, labels.restore)
+    } else {
+        (Icon::Square, labels.maximize)
+    };
+    let buttons = [
+        (
+            Icon::Minus,
+            labels.minimize,
+            ViewportCommand::Minimized(true),
+        ),
+        (resize, resize_label, ViewportCommand::Maximized(!maximized)),
+        (Icon::X, labels.close, ViewportCommand::Close),
+    ];
+    egui::Area::new(egui::Id::unique(WINDOWS_CAPTION))
+        .fixed_pos(area.min)
+        .constrain(false)
+        .order(egui::Order::Foreground)
+        .fade_in(false)
+        .show(ctx, |ui| {
+            for (index, (icon, label, command)) in buttons.into_iter().enumerate() {
+                let closes = command == ViewportCommand::Close;
+                let rect = egui::Rect::from_min_size(
+                    area.min + vec2(index as f32 * WIDTH, 0.0),
+                    vec2(WIDTH, area.height()),
+                );
+                let response = ui.allocate_rect(rect, egui::Sense::click());
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
+                });
+                let plate = egui::Rect::from_center_size(
+                    egui::pos2(rect.center().x, window.top() + theme::TOP_BAR_HEIGHT / 2.0),
+                    vec2(PLATE, PLATE),
+                );
+                let lit = response.hovered() || response.has_focus();
+                if lit {
+                    let fill = if closes {
+                        palette.close().0
+                    } else {
+                        palette.surface_hover
+                    };
+                    let held = response.is_pointer_button_down_on();
+                    ui.painter().rect_filled(
+                        plate,
+                        palette.rounded(f32::from(theme::RADIUS)),
+                        if held { fill.gamma_multiply(0.7) } else { fill },
+                    );
+                }
+                let color = match (lit, closes) {
+                    (true, true) => palette.close().1,
+                    (true, false) => palette.text,
+                    (false, _) => palette.secondary,
+                };
+                theme::paint_icon(ui, icon, plate, 14.0, color);
+                if response.on_hover_text(label).clicked() {
+                    ui.ctx().send_viewport_cmd(command);
+                }
+            }
+        });
+}
+
 /// The caption buttons ZapFast draws, over the window's top corners and
 /// above everything else in it, and the resizable edges, while the custom
 /// title bar is on (Windows and Linux).
@@ -1202,14 +1297,25 @@ fn window_chrome(app: &App, ui: &mut egui::Ui) {
         restore: &restore,
         close: &close,
     };
-    fastframe_titlebar::controls(ui, &style, &labels);
+    if cfg!(windows) {
+        windows_caption(ui, &palette, &labels);
+    } else {
+        fastframe_titlebar::controls(ui, &style, &labels);
+    }
     // The buttons draw in egui's foreground layer, as the call screen, the
     // media viewer and dialogs do; a newer area there would cover them, and a
     // modal one would take their clicks. These are the crate's area names.
     let layout = fastframe_titlebar::layout();
     for (area, buttons) in [
         ("fastframe-titlebar-left", &layout.left),
-        ("fastframe-titlebar-right", &layout.right),
+        (
+            if cfg!(windows) {
+                WINDOWS_CAPTION
+            } else {
+                "fastframe-titlebar-right"
+            },
+            &layout.right,
+        ),
     ] {
         if buttons.is_empty() {
             continue;

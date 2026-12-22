@@ -2230,7 +2230,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             },
                     );
                 });
-            theme::focus_outline(ui, id, pill.response.rect, f32::from(COMPOSER_RADIUS));
+            theme::focus_outline(ui, id, pill.response.rect, palette.rounded(f32::from(COMPOSER_RADIUS)));
             ui.ctx()
                 .data_mut(|data| data.insert_temp(composer_pill_id(), pill.response.rect));
             if (send_key || send_click)
@@ -2472,7 +2472,9 @@ fn composer_pill(palette: &Palette) -> Frame {
     Frame::new()
         .fill(fill)
         .stroke(edge)
-        .corner_radius(CornerRadius::same(COMPOSER_RADIUS))
+        .corner_radius(CornerRadius::from(
+            palette.rounded(f32::from(COMPOSER_RADIUS)),
+        ))
         // The end buttons are inset by as much at the sides as above and
         // below, so they sit evenly in the rounded ends.
         .inner_margin(Margin {
@@ -2558,7 +2560,7 @@ const STRIP_RADIUS: u8 = 16;
 fn strip_frame(palette: &Palette) -> Frame {
     Frame::new()
         .fill(palette.bubble_in)
-        .corner_radius(CornerRadius::same(STRIP_RADIUS))
+        .corner_radius(CornerRadius::from(palette.rounded(f32::from(STRIP_RADIUS))))
         .inner_margin(Margin {
             left: 14,
             right: 10,
@@ -12667,15 +12669,23 @@ fn voice_player(
     } else {
         vec![12; crate::voice::BARS]
     };
-    let fill = palette.accent.gamma_multiply(0.22);
-    let hover = palette.accent.gamma_multiply(0.38);
+    // A voice message that was heard, theirs by us or ours by them, takes the
+    // read ticks' colour, as on the phone.
+    let heard = voice_note && message.status == Delivery::Played;
+    let tint = if heard {
+        palette.heard()
+    } else {
+        palette.accent
+    };
+    let fill = tint.gamma_multiply(0.22);
+    let hover = tint.gamma_multiply(0.38);
     let waiting = |ui: &mut egui::Ui, fraction: Option<f32>| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(button), Sense::hover());
         ui.painter()
             .circle_filled(rect.center(), button / 2.0, fill);
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             ui.centered_and_justified(|ui| {
-                theme::progress(ui, 18.0, fraction, palette.accent);
+                theme::progress(ui, 18.0, fraction, tint);
             });
         });
     };
@@ -12698,7 +12708,7 @@ fn voice_player(
                         button,
                         fill,
                         hover,
-                        palette.accent,
+                        tint,
                         crate::i18n::gettext(view.locale, "Download").as_ref(),
                     )
                     .clicked()
@@ -12719,15 +12729,8 @@ fn voice_player(
                         } else {
                             (Icon::Play, crate::i18n::gettext(view.locale, "Play"))
                         };
-                        let response = theme::circle_button(
-                            ui,
-                            icon,
-                            button,
-                            fill,
-                            hover,
-                            palette.accent,
-                            &tooltip,
-                        );
+                        let response =
+                            theme::circle_button(ui, icon, button, fill, hover, tint, &tooltip);
                         controls = controls.union(response.rect);
                         if response.clicked() {
                             actions.push(Action::PlayVoice {
@@ -12782,11 +12785,14 @@ fn voice_player(
                         let level = f32::from(bars[index * bars.len() / count]) / 100.0;
                         let height = (2.0 + level * (bar_height - 4.0)).max(2.0);
                         let x = rect.left() + index as f32 * pitch + 1.0;
-                        let colour = if status.state != State::Idle && x <= played_until {
-                            palette.accent
+                        // While it plays the colour shows how far it is;
+                        // at rest, whether it was heard.
+                        let coloured = if status.state == State::Idle {
+                            heard
                         } else {
-                            quiet
+                            x <= played_until
                         };
+                        let colour = if coloured { tint } else { quiet };
                         ui.painter().rect_filled(
                             Rect::from_center_size(
                                 egui::pos2(x, rect.center().y),
@@ -12801,11 +12807,8 @@ fn voice_player(
                     && rect.width() >= 10.0
                 {
                     let knob = played_until.clamp(rect.left() + 5.0, rect.right() - 5.0);
-                    ui.painter().circle_filled(
-                        egui::pos2(knob, rect.center().y),
-                        5.0,
-                        palette.accent,
-                    );
+                    ui.painter()
+                        .circle_filled(egui::pos2(knob, rect.center().y), 5.0, tint);
                 }
                 if let Some(path) = &media.path {
                     controls = controls.union(rect);

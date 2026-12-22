@@ -29168,6 +29168,56 @@ mod bubble_detail_tests {
         }
     }
 
+    /// A heard voice message's waveform takes the read ticks' colour.
+    #[test]
+    fn a_heard_voice_message_changes_colour() {
+        for (from_me, status, heard) in [
+            (false, Delivery::None, false),
+            (false, Delivery::Played, true),
+            (true, Delivery::Read, false),
+            (true, Delivery::Played, true),
+        ] {
+            let mut app = app();
+            apply_flags(&mut app, Some("audio-types"));
+            let chat = app.open_chat.clone().unwrap();
+            for row in &mut app.conversations.get_mut(&chat).unwrap().messages {
+                row.from_me = from_me;
+                row.status = status;
+            }
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            let size = egui::vec2(1180.0, 780.0);
+            frames(&mut app, &ctx, size);
+            let bubble = crate::ui::conversation::bubble_id(&chat, "audio-original");
+            let wave = rect(&ctx, bubble.with("voice-waveform")).expect("waveform drawn");
+            let read = app.palette.read;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                |ui| crate::ui::show(&mut app, ui),
+            );
+            output.textures_delta.clear();
+            let (mut coloured, mut quiet) = (0, 0);
+            for shape in &output.shapes {
+                if let egui::Shape::Rect(bar) = &shape.shape
+                    && wave.contains_rect(bar.rect)
+                    && (bar.rect.width() - 2.0).abs() < 0.01
+                {
+                    if bar.fill == read {
+                        coloured += 1;
+                    } else {
+                        quiet += 1;
+                    }
+                }
+            }
+            assert!(coloured + quiet > 10, "the bars are drawn");
+            let expected = if heard { quiet } else { coloured };
+            assert_eq!(expected, 0, "from me: {from_me}, {status:?}");
+        }
+    }
+
     /// Both audio types keep their own player treatment and forwarding label
     /// across themes, bubble sides, download states, and narrow layouts.
     #[test]
@@ -30311,12 +30361,11 @@ mod rail_tests {
                     "the title starts at {title}, the lights end at {lights}"
                 );
             } else {
-                // Chats sits as far below the window's top as from the
-                // rail's sides.
-                let side = top[0].left() - rail.left();
+                // Chats shares the headers' centre line.
+                let line = rail.top() + crate::theme::TOP_BAR_HEIGHT / 2.0;
                 assert!(
-                    (top[0].top() - rail.top() - side).abs() < 0.5,
-                    "{macos}: Chats as far from the top as from the side: {:?} {rail:?}",
+                    (top[0].center().y - line).abs() < 0.5,
+                    "{macos}: Chats on the headers' centre line: {:?} {rail:?}",
                     top[0]
                 );
             }
@@ -30499,6 +30548,7 @@ mod rail_tests {
             height: 41.0,
         };
         // (chrome, list hidden, what the plate sits under).
+        #[derive(PartialEq)]
         enum Above {
             /// The rail's own top.
             Rail,
@@ -30550,6 +30600,15 @@ mod rail_tests {
             let side = chats.left() - rail.left();
             let top = chats.top() - edge;
             assert!(side > 0.0, "{case}: {chats:?} in {rail:?}");
+            if !macos && above == Above::Rail {
+                // Nothing over the rail: Chats shares the headers' centre line.
+                let line = rail.top() + crate::theme::TOP_BAR_HEIGHT / 2.0;
+                assert!(
+                    (chats.center().y - line).abs() < 0.5,
+                    "{case}: Chats {chats:?} is off the centre line at {line}"
+                );
+                continue;
+            }
             assert!(
                 (top - side).abs() < 0.5,
                 "{case}: Chats {chats:?} is {top} under {edge} and {side} from the rail's side"

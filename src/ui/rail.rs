@@ -26,10 +26,12 @@ const PLATE: f32 = 36.0;
 const ICON: f32 = 20.0;
 /// Our avatar at the foot of the rail.
 const AVATAR: f32 = 32.0;
-/// Room around every plate: above the first, between each and the next, below
+/// Room around every plate: between each and the next, below
 /// the avatar, and beside each (the rail is a plate and twice this wide), so a
 /// plate sits as far from the window's top and bottom as from its side.
 const GAP: f32 = 8.0;
+/// Room above the first plate, which shares the headers' centre line.
+const TOP: f32 = (theme::TOP_BAR_HEIGHT - PLATE) / 2.0;
 /// The least room between a destination's count and the rail's right edge.
 const BADGE_MARGIN: f32 = 2.0;
 /// The least height the chats' avatars take. If the rail cannot fit this
@@ -258,7 +260,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
             let (top, _) = ui.allocate_exact_size(vec2(width, above + GAP), Sense::hover());
             super::titlebar_drag(ui, top);
         } else {
-            ui.add_space(GAP);
+            ui.add_space(TOP);
         }
         let bottom: Vec<Destination> = [
             Destination::AllUnread,

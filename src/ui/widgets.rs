@@ -1204,7 +1204,8 @@ pub fn search_field(
         (false, true) => palette.surface_hover,
         (false, false) => palette.surface,
     };
-    ui.painter().rect_filled(rect, height / 2.0, fill);
+    ui.painter()
+        .rect_filled(rect, palette.rounded(height / 2.0), fill);
     let icon_rect =
         Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), Vec2::splat(16.0));
     Icon::Search
@@ -1411,7 +1412,7 @@ pub fn row_spotlight(ui: &Ui, palette: &Palette, rect: Rect) {
         return;
     };
     let mut light = egui::Mesh::default();
-    light.colored_vertex(pointer, palette.text.gamma_multiply(0.07));
+    light.colored_vertex(pointer, palette.spotlight());
     for step in 0..STEPS {
         let angle = std::f32::consts::TAU * step as f32 / STEPS as f32;
         light.colored_vertex(pointer + RADIUS * Vec2::angled(angle), Color32::TRANSPARENT);
@@ -1425,7 +1426,7 @@ pub fn row_spotlight(ui: &Ui, palette: &Palette, rect: Rect) {
 /// The card `row_highlight` paints, over `card` itself: the rail's lit and
 /// hovered plates look as the selected and hovered chat rows do.
 pub fn highlight_card(ui: &Ui, palette: &Palette, card: Rect, color: Color32) {
-    let radius = CornerRadius::same(theme::RADIUS + 2);
+    let radius = CornerRadius::from(palette.rounded(f32::from(theme::RADIUS + 2)));
     // Over a vibrant window's material, a flat tint: the selected row
     // stronger than the one under the pointer.
     if palette.vibrant() {
@@ -1913,7 +1914,7 @@ impl From<bool> for Chosen {
 pub fn chip_highlight(ui: &Ui, palette: &Palette, rect: Rect) {
     ui.painter().rect_filled(
         rect,
-        rect.height() / 2.0,
+        palette.rounded(rect.height() / 2.0),
         palette.accent.gamma_multiply(0.18),
     );
 }
@@ -1943,9 +1944,9 @@ fn dotted_chip(
         dot_width + text.size().x + number.as_ref().map_or(0.0, |number| gap + number.size().x);
     let (rect, response) = ui.allocate_exact_size(vec2(width + 18.0, 28.0), Sense::click());
     theme::reveal_focus(&response);
-    theme::focus_outline(ui, response.id, rect, rect.height() / 2.0);
+    let radius = palette.rounded(rect.height() / 2.0);
+    theme::focus_outline(ui, response.id, rect, radius);
     if ui.is_rect_visible(rect) {
-        let radius = rect.height() / 2.0;
         if selected == Chosen::Yes {
             chip_highlight(ui, palette, rect);
         } else if selected == Chosen::No {

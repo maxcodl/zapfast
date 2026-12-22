@@ -147,6 +147,11 @@ name or description, in the interface language or in English.
   Javanese, Sundanese, Dutch, and Polish are available; otherwise English. Auto picks Brazilian Portuguese
   for a Brazilian system and European Portuguese for any other Portuguese one.
   Message contents, names, and logs are never translated.
+- **Edge lines** (on by default): the thin light line along the top of
+  selected chats, the message box and bubbles.
+- **Corner roundness** (100% by default): how round the message box, the
+  search field, the filters and the selected chat are, from square to twice
+  the default.
 - **Custom title bar** (Windows and Linux, off by default): ZapFast draws
   its own title bar instead of the desktop's. The window buttons sit in the
   top corner of whichever pane is there (the open chat's header, the info

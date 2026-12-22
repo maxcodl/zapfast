@@ -8130,6 +8130,7 @@ impl App {
             }
         });
         palette = palette.softened();
+        palette.shape = self.chosen_shape();
         if crate::theme::apply_text_rendering_change(ctx) {
             self.applied_dark = None;
         }
@@ -8155,6 +8156,16 @@ impl App {
             self.palette = palette;
             crate::theme::apply(ctx, &self.palette);
             self.applied_dark = Some(dark);
+        }
+    }
+
+    fn chosen_shape(&self) -> crate::theme::Shape {
+        crate::theme::Shape {
+            edge_lines: self.settings.edge_lines,
+            roundness: self
+                .settings
+                .corner_roundness
+                .min(crate::theme::MAX_ROUNDNESS),
         }
     }
 
@@ -10923,7 +10934,11 @@ impl App {
                 self.search_hits.clear();
                 self.mark_settings_dirty();
             }
-            Action::SettingsChanged => self.mark_settings_dirty(),
+            Action::SettingsChanged => {
+                // At once, without the reveal a change of colours gets.
+                self.palette.shape = self.chosen_shape();
+                self.mark_settings_dirty();
+            }
             Action::SetAccountPrivacy { kind, choice } => {
                 // The value lives on the phone: nothing is written without a
                 // connection and a snapshot to write against.

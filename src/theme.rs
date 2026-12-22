@@ -32,6 +32,11 @@ pub fn presets() -> impl Iterator<Item = CustomTheme> {
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Palette {
+    #[serde(skip)]
+    pub shape: Shape,
+    /// Missing from palettes cached in settings by older versions.
+    #[serde(default)]
+    pub details: Details,
     pub dark: bool,
     pub window: Color32,
     pub panel: Color32,
@@ -65,6 +70,17 @@ pub struct Palette {
     pub bubbles: BubbleStyle,
 }
 
+/// Colours a theme may set for one detail each. Unset, a detail is drawn with
+/// the colour its method on [`Palette`] works out from the others.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Details {
+    pub edge: Option<Color32>,
+    pub heard: Option<Color32>,
+    pub spotlight: Option<Color32>,
+    pub close: Option<Color32>,
+}
+
 /// The shape of message bubbles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -80,9 +96,38 @@ pub enum BubbleStyle {
     Soft,
 }
 
+/// Up to twice as round as drawn by default.
+pub const MAX_ROUNDNESS: u8 = 200;
+
+/// What the person chose about shapes, carried with the colours to whatever
+/// is drawn with them. No part of a theme file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shape {
+    /// The faint light along the top of raised surfaces.
+    pub edge_lines: bool,
+    /// Corner radii, in percent of their default.
+    pub roundness: u8,
+}
+
+impl Default for Shape {
+    fn default() -> Self {
+        Self {
+            edge_lines: true,
+            roundness: 100,
+        }
+    }
+}
+
 impl Palette {
+    /// A corner radius of `radius` points by default, as round as chosen.
+    pub fn rounded(&self, radius: f32) -> f32 {
+        radius * f32::from(self.shape.roundness) / 100.0
+    }
+
     pub fn dark() -> Self {
         Self {
+            shape: Shape::default(),
+            details: Details::default(),
             dark: true,
             window: Color32::from_rgb(0x0b, 0x14, 0x1a),
             panel: Color32::from_rgb(0x11, 0x1b, 0x21),
@@ -117,6 +162,8 @@ impl Palette {
     /// accent is the system blue, as on the Mac.
     pub fn messages() -> Self {
         Self {
+            shape: Shape::default(),
+            details: Details::default(),
             dark: true,
             window: Color32::from_rgb(0x1e, 0x1e, 0x1e),
             panel: Color32::from_rgb(0x26, 0x26, 0x27),
@@ -149,6 +196,8 @@ impl Palette {
     /// and its light iMessage blue, white text on it.
     pub fn messages_light() -> Self {
         Self {
+            shape: Shape::default(),
+            details: Details::default(),
             dark: false,
             window: Color32::WHITE,
             panel: Color32::from_rgb(0xf2, 0xf2, 0xf4),
@@ -179,6 +228,8 @@ impl Palette {
 
     pub fn light() -> Self {
         Self {
+            shape: Shape::default(),
+            details: Details::default(),
             dark: false,
             window: Color32::from_rgb(0xf0, 0xf2, 0xf5),
             panel: Color32::from_rgb(0xff, 0xff, 0xff),
@@ -361,6 +412,13 @@ impl Palette {
             dim: readable_on(fill, self.dim, self.text, 4.5),
             // Icons need 3:1 (WCAG 1.4.11).
             read: readable_on(fill, self.read, self.text, 3.0),
+            details: Details {
+                heard: self
+                    .details
+                    .heard
+                    .map(|heard| readable_on(fill, heard, self.text, 3.0)),
+                ..self.details
+            },
             accent,
             accent_hover: if own_messages {
                 accent
@@ -429,11 +487,40 @@ impl Palette {
     /// a light one, where the text is dark, it moves toward white instead,
     /// which shows on tinted surfaces and vanishes on white ones.
     pub fn raised_edge(&self, fill: Color32) -> Color32 {
+        if !self.shape.edge_lines {
+            return fill;
+        }
+        if let Some(edge) = self.details.edge {
+            return edge;
+        }
         if self.dark {
             fill.lerp_to_gamma(self.text, DARK_EDGE_TINT)
         } else {
             fill.lerp_to_gamma(Color32::WHITE, LIGHT_EDGE_TINT)
         }
+    }
+
+    /// A voice message that was heard: the read ticks' colour.
+    pub fn heard(&self) -> Color32 {
+        self.details.heard.unwrap_or(self.read)
+    }
+
+    /// The light under the pointer on a chat row, at its brightest.
+    pub fn spotlight(&self) -> Color32 {
+        self.details
+            .spotlight
+            .unwrap_or_else(|| self.text.gamma_multiply(0.07))
+    }
+
+    /// The window's Close button under the pointer, and its icon there.
+    pub fn close(&self) -> (Color32, Color32) {
+        let fill = self.details.close.unwrap_or(self.danger);
+        let icon = if contrast(self.window, fill) >= contrast(self.text, fill) {
+            self.window
+        } else {
+            self.text
+        };
+        (fill, icon)
     }
 
     /// Group-sender color derived from the avatar hue.
@@ -487,6 +574,10 @@ impl fastframe_theme::Palette for Palette {
             "bubble_out" => self.bubble_out = color,
             "link" => self.link = color,
             "read" => self.read = color,
+            "edge" => self.details.edge = Some(color),
+            "heard" => self.details.heard = Some(color),
+            "spotlight" => self.details.spotlight = Some(color),
+            "close" => self.details.close = Some(color),
             _ => return false,
         }
         true
@@ -966,6 +1057,7 @@ fastframe_icons::icons! {
         ShieldOff => "shield-off",
         Smartphone => lucide "smartphone",
         Smile => "smile",
+        Square => lucide "square",
         SquarePen => lucide "square-pen",
         Star => "star",
         StarFill => "star-fill",
@@ -1639,6 +1731,56 @@ mod tests {
     }
 
     #[test]
+    fn a_theme_may_colour_the_details_which_otherwise_follow_its_other_colours() {
+        let plain: Palette =
+            fastframe_theme::parse_palette(r##"{"colors":{"read":"#112233","danger":"#ff8080"}}"##)
+                .unwrap();
+        assert_eq!(plain.details, Details::default());
+        assert_eq!(plain.heard(), plain.read);
+        assert_eq!(plain.close(), (plain.danger, plain.window));
+        assert_eq!(plain.spotlight(), plain.text.gamma_multiply(0.07));
+
+        let mut own: Palette = fastframe_theme::parse_palette(
+            r##"{"colors":{"edge":"#010203","heard":"#ffcc00","spotlight":"#ffffff20","close":"#400000"}}"##,
+        )
+        .unwrap();
+        assert_eq!(own.raised_edge(own.panel), Color32::from_rgb(1, 2, 3));
+        assert_eq!(own.heard(), Color32::from_rgb(0xff, 0xcc, 0));
+        assert_eq!(own.on_bubble(false).heard(), own.heard(), "reads as it is");
+        assert_eq!(own.spotlight(), Color32::from_white_alpha(0x20));
+        assert_eq!(own.close(), (Color32::from_rgb(0x40, 0, 0), own.text));
+        // The Edge lines setting still turns a theme's own line off.
+        own.shape.edge_lines = false;
+        assert_eq!(own.raised_edge(own.panel), own.panel);
+
+        // Kept in the copy settings cache, and absent from older ones.
+        own.shape = Shape::default();
+        let mut cached = serde_json::to_value(own).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Palette>(cached.clone()).unwrap(),
+            own
+        );
+        cached.as_object_mut().unwrap().remove("details");
+        let older: Palette = serde_json::from_value(cached).unwrap();
+        assert_eq!(older.details, Details::default());
+    }
+
+    #[test]
+    fn the_chosen_shape_drops_the_edge_and_scales_the_corners() {
+        let mut palette = Palette::dark();
+        assert_eq!(palette.rounded(24.0), 24.0, "unchanged by default");
+        assert_ne!(palette.raised_edge(palette.panel), palette.panel);
+        palette.shape = Shape {
+            edge_lines: false,
+            roundness: 0,
+        };
+        assert_eq!(palette.raised_edge(palette.panel), palette.panel);
+        assert_eq!(palette.rounded(24.0), 0.0);
+        palette.shape.roundness = 50;
+        assert_eq!(palette.rounded(24.0), 12.0);
+    }
+
+    #[test]
     fn raised_surfaces_get_a_lit_edge_and_a_denser_shadow() {
         let preset = |name: &str| {
             crate::theme::presets()
@@ -1972,6 +2114,10 @@ mod tests {
             "bubble_out",
             "link",
             "read",
+            "edge",
+            "heard",
+            "spotlight",
+            "close",
         ] {
             let mut palette = Palette::dark();
             assert!(

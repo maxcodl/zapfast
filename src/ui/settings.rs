@@ -417,9 +417,17 @@ fn sections(app: &App) -> Vec<Section> {
             "Ctrl+Plus and Ctrl+Minus work anywhere, and Ctrl+0 resets it.",
         )),
         move |ui, app| {
-            // The plus itself, not the room around it, ends where the
-            // other controls do.
-            ui.add_space(-theme::ICON_BUTTON_PAD / 2.0);
+            // The plus itself, not the room around it, ends where the other
+            // controls do. A child of its own reaches past the row without
+            // widening the rows after it.
+            let shift = egui::vec2(theme::ICON_BUTTON_PAD / 2.0, 0.0);
+            let room = ui.available_rect_before_wrap().translate(shift);
+            let row = ui;
+            let ui = &mut row.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(room)
+                    .layout(Layout::right_to_left(Align::Center)),
+            );
             if theme::icon_button(
                 ui,
                 Icon::Plus,
@@ -450,7 +458,25 @@ fn sections(app: &App) -> Vec<Section> {
             {
                 app.actions.push(Action::ZoomBy(-0.1));
             }
+            let size = ui.min_rect().size() - shift;
+            row.allocate_space(size);
         },
+    );
+    appearance.toggle(
+        translated(locale, "Edge lines"),
+        translated(
+            locale,
+            "A thin light line along the top of selected chats, the message box and bubbles.",
+        ),
+        |settings| &mut settings.edge_lines,
+    );
+    appearance.row(
+        translated(locale, "Corner roundness"),
+        translated(
+            locale,
+            "For the message box, search field, filters and selected chats.",
+        ),
+        roundness_slider,
     );
     appearance.row(translated(locale, "Language"), "", language_picker);
     // macOS keeps its own traffic lights over ZapFast's headers.
@@ -2083,6 +2109,31 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
     if widgets::credit(ui, &palette, app.locale) {
         app.actions
             .push(Action::OpenUrl(widgets::AUTHOR_URL.to_owned()));
+    }
+}
+
+fn roundness_slider(ui: &mut egui::Ui, app: &mut App) {
+    let label = crate::i18n::gettext(app.locale, "Corner roundness");
+    let mut value = app.settings.corner_roundness;
+    theme::text(
+        ui,
+        format!("{value}%"),
+        theme::medium(13.5),
+        app.palette.text,
+    );
+    ui.spacing_mut().slider_width = 150.0_f32.min(ui.available_width());
+    let response = ui.add(
+        egui::Slider::new(&mut value, 0..=theme::MAX_ROUNDNESS)
+            .step_by(10.0)
+            .show_value(false),
+    );
+    theme::reveal_focus(&response);
+    response.widget_info(|| {
+        egui::WidgetInfo::slider(ui.is_enabled(), f64::from(value), label.as_ref())
+    });
+    if response.changed() {
+        app.settings.corner_roundness = value;
+        app.actions.push(Action::SettingsChanged);
     }
 }
 

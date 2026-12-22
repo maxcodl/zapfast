@@ -248,7 +248,8 @@ express in their metadata, as WhatsApp's own stickers do.
 
 Under **+**, paste a `signal.art` link from
 [signalstickers.org](https://signalstickers.org) (or click **Find packs**), or
-open a `.wastickers` file, to import a pack. Signal packs keep each sticker's
+open a `.wastickers` file, to import a pack. One with more than 60 stickers,
+the most WhatsApp takes in a shared pack, becomes several numbered packs. Signal packs keep each sticker's
 emoji. Open a pack's tab and use its delete button to remove it; ZapFast asks
 first, since that deletes the pack's files. Packs are stored as WebP files on
 your computer.
@@ -590,7 +591,8 @@ receipts off in your account privacy, the receipt goes only to your own
 devices and the sender is not told. With **Send read receipts** off in
 ZapFast's settings, no played receipt is sent. A voice message you have not
 heard yet shows a dot beside its length; it goes away once you play it here or
-on another device. When the composer is empty, the send button becomes a
+on another device, and the waveform and play button turn the colour of the read
+ticks. Yours do the same once the other person has played it. When the composer is empty, the send button becomes a
 microphone. The light beside the time turns red, and the time starts, once the
 microphone delivers sound: one the system had put to sleep can take a moment to
 wake, and anything said before then is not recorded. Press Enter or the send
