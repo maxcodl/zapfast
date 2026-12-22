@@ -112,6 +112,26 @@ pub fn glide(ctx: &egui::Context, id: egui::Id, target: f32) -> f32 {
     ctx.animate_value_with_time(id, target, seconds)
 }
 
+/// How far an icon leans toward the pointer over its button.
+const LEAN: f32 = 2.0;
+
+/// Where a button's icon leans while the pointer is over it: up to [`LEAN`]
+/// points toward it, and back once it leaves.
+pub fn lean(ui: &egui::Ui, response: &egui::Response) -> egui::Vec2 {
+    let toward = response
+        .hover_pos()
+        .filter(|_| !fastframe_ui::motion::reduced_motion(ui))
+        .map_or(egui::Vec2::ZERO, |pointer| {
+            let away = (pointer - response.rect.center()) / (response.rect.height() / 2.0);
+            LEAN * away.clamp(egui::Vec2::splat(-1.0), egui::Vec2::splat(1.0))
+        });
+    let id = response.id.with("lean");
+    egui::vec2(
+        glide(ui.ctx(), id.with("x"), toward.x),
+        glide(ui.ctx(), id.with("y"), toward.y),
+    )
+}
+
 /// Draws `add` moved by what `by` makes of its result, once it is drawn.
 /// Only what it painted moves: places, click areas and ids stay.
 pub fn painted<R>(

@@ -2423,16 +2423,14 @@ fn send_button(
     } else {
         palette.dim
     };
-    let (icon, color, label) = if records {
+    let (icon, label) = if records {
         (
             Icon::Mic,
-            palette.secondary,
             crate::i18n::gettext(app.locale, "Record a voice message"),
         )
     } else {
-        (send, send_color, crate::i18n::gettext(app.locale, "Send"))
+        (send, crate::i18n::gettext(app.locale, "Send"))
     };
-    let settled = sends == 0.0 || sends == 1.0;
     let response = theme::circle_button(
         ui,
         icon,
@@ -2441,18 +2439,22 @@ fn send_button(
         palette
             .surface_hover
             .lerp_to_gamma(palette.accent_hover, filled),
-        if settled { color } else { Color32::TRANSPARENT },
+        // Painted below, where they lean and fade.
+        Color32::TRANSPARENT,
         &label,
     );
-    if !settled {
-        for (icon, color, shown) in [
-            (Icon::Mic, palette.secondary, 1.0 - sends),
-            (send, send_color, sends),
-        ] {
+    let place = response
+        .rect
+        .translate(crate::motion::lean(ui, &response));
+    for (icon, color, shown) in [
+        (Icon::Mic, palette.secondary, 1.0 - sends),
+        (send, send_color, sends),
+    ] {
+        if shown > 0.0 {
             theme::paint_icon(
                 ui,
                 icon,
-                response.rect,
+                place,
                 diameter * theme::CIRCLE_ICON * (0.6 + 0.4 * shown),
                 color.gamma_multiply(shown),
             );
@@ -4960,7 +4962,7 @@ fn return_button(app: &mut App, ui: &mut egui::Ui, chat: &str, view: Rect) {
         theme::paint_icon(
             ui,
             Icon::ArrowDown,
-            arrow,
+            arrow.translate(crate::motion::lean(ui, &response)),
             HEIGHT * theme::CIRCLE_ICON,
             palette.text,
         );
