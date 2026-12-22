@@ -1261,6 +1261,16 @@ fn take_plain_key(ui: &mut egui::Ui, key: Key) -> bool {
     })
 }
 
+/// Takes a Tab that picks a suggestion. It moved no focus, so it does not
+/// count as the keyboard navigation that outlines the focused field.
+fn take_completing_tab(ui: &mut egui::Ui) -> bool {
+    let taken = take_plain_key(ui, Key::Tab);
+    if taken {
+        ui.data_mut(|data| data.insert_temp(theme::keyboard_focus_id(), false));
+    }
+    taken
+}
+
 /// Slack-style emoji suggestions above the composer. The composer keeps
 /// focus, so ordinary typing continues refining the query.
 fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id) {
@@ -1287,7 +1297,7 @@ fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id) {
         app.emoji_selected = (app.emoji_selected + candidates.len() - 1) % candidates.len();
     }
     app.emoji_selected = app.emoji_selected.min(candidates.len() - 1);
-    let submit = take_plain_key(ui, Key::Enter) || take_plain_key(ui, Key::Tab);
+    let submit = take_plain_key(ui, Key::Enter) || take_completing_tab(ui);
     let mut picked = submit.then(|| candidates[app.emoji_selected].clone());
     let palette = app.palette;
 
@@ -1424,7 +1434,7 @@ fn mention_picker(app: &mut App, ui: &mut egui::Ui, chat: &Chat, field: egui::Id
         app.mention_selected = (app.mention_selected + candidates.len() - 1) % candidates.len();
     }
     app.mention_selected = app.mention_selected.min(candidates.len() - 1);
-    let submit = take_plain_key(ui, Key::Enter) || take_plain_key(ui, Key::Tab);
+    let submit = take_plain_key(ui, Key::Enter) || take_completing_tab(ui);
     let mut picked = submit.then(|| candidates[app.mention_selected].clone());
     let palette = app.palette;
     let everyone_alias = crate::mentions::everyone_alias(app.locale);

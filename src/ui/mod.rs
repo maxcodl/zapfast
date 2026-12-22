@@ -502,8 +502,6 @@ fn focus_ring(app: &App, ctx: &egui::Context) {
     else {
         return;
     };
-    // Keep text fields visibly active even when reached by clicking or
-    // a shortcut. A caret alone is easy to lose in a large conversation.
     let custom = ctx
         .data(|data| data.get_temp::<theme::FocusOutline>(response.id.with("focus-outline")))
         .filter(|outline| outline.frame == ctx.cumulative_frame_nr());
@@ -512,7 +510,7 @@ fn focus_ring(app: &App, ctx: &egui::Context) {
     if custom.is_none() && list_nav::is_outline_only(ctx, response.id) {
         return;
     }
-    if !keyboard && !ctx.text_edit_focused() {
+    if !keyboard {
         return;
     }
     let rect = custom.map_or(response.rect, |outline| outline.rect);
@@ -520,7 +518,17 @@ fn focus_ring(app: &App, ctx: &egui::Context) {
         return;
     }
     let ring = rect;
-    let radius = custom.map_or(f32::from(theme::RADIUS_SMALL), |outline| outline.radius);
+    // A plain text field is drawn with the theme's widget corner.
+    let radius = custom.map_or_else(
+        || {
+            if ctx.text_edit_focused() {
+                f32::from(ctx.global_style().visuals.widgets.active.corner_radius.nw)
+            } else {
+                f32::from(theme::RADIUS_SMALL)
+            }
+        },
+        |outline| outline.radius,
+    );
     let clip = custom.map_or(response.interact_rect, |outline| outline.clip);
     // An inset accent border would disappear on a filled primary button.
     let color = if custom.is_some_and(|outline| outline.fill == app.palette.accent) {
@@ -528,20 +536,16 @@ fn focus_ring(app: &App, ctx: &egui::Context) {
     } else {
         app.palette.accent
     };
-    // Standard egui editors already paint the theme's one-point focus stroke.
-    // Frameless editors register their enclosing field above. Never double up.
-    if custom.is_some() || !ctx.text_edit_focused() {
-        // Paint in the control's own layer. A global Tooltip layer would put
-        // focus above dialogs, menus, and even toast notifications.
-        ctx.layer_painter(response.layer_id)
-            .with_clip_rect(clip)
-            .rect_stroke(
-                ring,
-                radius,
-                Stroke::new(theme::FOCUS_STROKE_WIDTH, color),
-                egui::StrokeKind::Inside,
-            );
-    }
+    // Paint in the control's own layer. A global Tooltip layer would put
+    // focus above dialogs, menus, and even toast notifications.
+    ctx.layer_painter(response.layer_id)
+        .with_clip_rect(clip)
+        .rect_stroke(
+            ring,
+            radius,
+            Stroke::new(theme::FOCUS_STROKE_WIDTH, color),
+            egui::StrokeKind::Inside,
+        );
     ctx.data_mut(|data| data.insert_temp(focus_ring_id(), ring));
     ctx.data_mut(|data| data.insert_temp(focus_ring_id().with("layer"), response.layer_id));
 }

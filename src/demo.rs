@@ -25547,6 +25547,41 @@ mod tests {
         assert_eq!(ring(&ctx), None, "the pointer hides the outline");
     }
 
+    /// A text field reached by clicking it draws no outline: not the central
+    /// ring, and not egui's own stroke around a field with a frame.
+    #[test]
+    fn a_clicked_text_field_has_no_outline() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let search = egui::Id::unique("chat-search");
+        let pos = ctx.read_response(search).unwrap().rect.center();
+        for pressed in [true, false] {
+            frame_sized(
+                &mut app,
+                &ctx,
+                780.0,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(search));
+        assert_eq!(ring(&ctx), None);
+        assert_eq!(
+            ctx.global_style().visuals.selection.stroke.width,
+            0.0,
+            "egui outlines a focused field with this stroke"
+        );
+    }
+
     #[test]
     fn composer_focus_uses_the_whole_field_and_tab_uses_a_circular_record_ring() {
         let mut app = app();
@@ -25563,10 +25598,24 @@ mod tests {
         let text = ctx.read_response(input).unwrap();
         assert!(field.rect.contains_rect(text.rect));
         assert!(field.rect.width() > text.rect.width());
+        assert_eq!(ring(&ctx), None, "the app's own focus draws no outline");
+        // Tab leaves the composer and Shift+Tab comes back to it.
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+            let mut events = tab();
+            if let egui::Event::Key {
+                modifiers: held, ..
+            } = &mut events[0]
+            {
+                *held = modifiers;
+            }
+            frame_sized(&mut app, &ctx, 780.0, events);
+            frame_sized(&mut app, &ctx, 780.0, Vec::new());
+        }
+        assert_eq!(ctx.memory(|memory| memory.focused()), Some(input));
         assert_eq!(
             ring(&ctx),
             Some(field.rect),
-            "input focus outlines the composer's rounded field"
+            "keyboard focus outlines the composer's rounded field"
         );
         assert_eq!(
             ctx.data(

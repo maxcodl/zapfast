@@ -689,7 +689,10 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
     visuals.weak_text_color = Some(palette.secondary);
     visuals.hyperlink_color = palette.link;
     visuals.selection.bg_fill = palette.accent.gamma_multiply(0.35);
-    visuals.selection.stroke = Stroke::new(FOCUS_STROKE_WIDTH, palette.accent);
+    // Zero points wide: egui outlines a focused text field with it, however
+    // the field was reached. `ui::focus_ring` draws the one outline, after
+    // keyboard navigation; the colour still marks selected text and buttons.
+    visuals.selection.stroke = Stroke::new(0.0, palette.accent);
     visuals.window_stroke = Stroke::new(1.0, palette.outline);
     visuals.window_corner_radius = CornerRadius::same(RADIUS + 2);
     visuals.menu_corner_radius = CornerRadius::same(RADIUS);
