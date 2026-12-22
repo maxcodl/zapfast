@@ -92,11 +92,69 @@ pub fn request_frame(ctx: &egui::Context) {
     }
 }
 
+/// `target`, reached at a steady pace from wherever the value stands, so one
+/// that turns back midway goes on from there (an eased curve would jump).
+/// Call it every frame the thing it moves is drawn, under a stable id: a
+/// value not asked for in the frame before starts at its target, so what
+/// comes back into view never flies in from where it was last seen.
+pub fn glide(ctx: &egui::Context, id: egui::Id, target: f32) -> f32 {
+    let pass = ctx.cumulative_pass_nr();
+    let seen = ctx.data_mut(|data| {
+        let last = data.get_temp::<u64>(id);
+        data.insert_temp(id, pass);
+        last
+    });
+    let seconds = if seen.is_some_and(|last| pass <= last + 1) {
+        fastframe_ui::motion::Speed::Quick.seconds_in(ctx)
+    } else {
+        0.0
+    };
+    ctx.animate_value_with_time(id, target, seconds)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// One pass of `glide` at `time`, and whether it asked for another.
+    fn glide_at(ctx: &egui::Context, time: f64, target: Option<f32>) -> (f32, bool) {
+        let mut value = f32::NAN;
+        let (delay, _) = delay_after(ctx, time, |ui| {
+            if let Some(target) = target {
+                value = glide(ui.ctx(), egui::Id::unique("glide"), target);
+            }
+        });
+        (value, delay.is_zero())
+    }
+
+    #[test]
+    fn a_glide_moves_steadily_and_turns_back_from_where_it_stands() {
+        let ctx = reading(false);
+        assert_eq!(glide_at(&ctx, 1.0, Some(0.0)).0, 0.0);
+        glide_at(&ctx, 1.01, Some(1.0));
+        let (middle, moving) = glide_at(&ctx, 1.05, Some(1.0));
+        assert!(middle > 0.1 && middle < 0.9, "{middle}");
+        assert!(moving, "it asks for frames while it moves");
+        // The turn: no jump in the frame it happens or in the one after.
+        let (turned, _) = glide_at(&ctx, 1.06, Some(0.0));
+        assert!((turned - middle).abs() < 0.25, "{middle} to {turned}");
+        let (back, _) = glide_at(&ctx, 1.07, Some(0.0));
+        assert!(back <= turned && turned - back < 0.25, "{turned} to {back}");
+        let (end, moving) = glide_at(&ctx, 2.0, Some(0.0));
+        assert_eq!(end, 0.0);
+        assert!(!moving, "it rests at its target");
+    }
+
+    #[test]
+    fn a_glide_that_comes_back_into_view_starts_at_its_target() {
+        let ctx = reading(false);
+        glide_at(&ctx, 1.0, Some(0.0));
+        glide_at(&ctx, 1.1, None);
+        glide_at(&ctx, 1.2, None);
+        assert_eq!(glide_at(&ctx, 1.3, Some(1.0)).0, 1.0);
+    }
 
     #[test]
     fn idle_cursor_stays_visible_and_resumes_on_input_or_focus_change() {
