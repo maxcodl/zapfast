@@ -417,6 +417,9 @@ fn sections(app: &App) -> Vec<Section> {
             "Ctrl+Plus and Ctrl+Minus work anywhere, and Ctrl+0 resets it.",
         )),
         move |ui, app| {
+            // The plus itself, not the room around it, ends where the
+            // other controls do.
+            ui.add_space(-theme::ICON_BUTTON_PAD / 2.0);
             if theme::icon_button(
                 ui,
                 Icon::Plus,

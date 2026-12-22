@@ -1336,6 +1336,9 @@ pub fn credit(ui: &mut Ui, palette: &Palette, locale: crate::i18n::Locale) -> bo
     clicked
 }
 
+/// The height of a menu or button in a settings row.
+const SETTING_CONTROL: f32 = 31.0;
+
 /// Labeled settings row.
 pub fn setting_row(
     ui: &mut Ui,
@@ -1345,22 +1348,35 @@ pub fn setting_row(
     control: impl FnOnce(&mut Ui),
 ) {
     ui.horizontal(|ui| {
+        let width = (ui.available_width() - 260.0).max(120.0);
+        if description.is_empty() {
+            // A name alone shares its control's centre line, or that of the
+            // first control where several are stacked.
+            ui.allocate_ui_with_layout(
+                vec2(width, SETTING_CONTROL),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_width(width);
+                    rich_text(ui, label, theme::medium(14.0), palette.text);
+                },
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), control);
+            return;
+        }
         ui.vertical(|ui| {
-            ui.set_width((ui.available_width() - 260.0).max(120.0));
+            ui.set_width(width);
             rich_text(ui, label, theme::medium(14.0), palette.text);
-            if !description.is_empty() {
-                let description = line(
-                    ui,
-                    description,
-                    theme::regular(12.5),
-                    palette.secondary,
-                    ui.available_width(),
-                    usize::MAX,
-                );
-                let (rect, _) = ui.allocate_exact_size(description.size(), Sense::hover());
-                if ui.is_rect_visible(rect) {
-                    description.paint(ui, rect.min, palette.secondary);
-                }
+            let description = line(
+                ui,
+                description,
+                theme::regular(12.5),
+                palette.secondary,
+                ui.available_width(),
+                usize::MAX,
+            );
+            let (rect, _) = ui.allocate_exact_size(description.size(), Sense::hover());
+            if ui.is_rect_visible(rect) {
+                description.paint(ui, rect.min, palette.secondary);
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), control);
