@@ -2323,7 +2323,6 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     {
                         app.actions.push(Action::SetShortcutHints(false));
                     }
-                    theme::text(ui, &hint, theme::regular(11.0), palette.dim);
                     // Open the shortcut list without consuming typed `?`.
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if theme::icon_button(
@@ -2339,6 +2338,18 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                         {
                             app.actions.push(Action::ShowDialog(Dialog::Shortcuts));
                         }
+                        // What is left after the button, cut short to fit.
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(&hint)
+                                        .font(theme::regular(11.0))
+                                        .color(palette.dim),
+                                )
+                                .truncate()
+                                .selectable(false),
+                            );
+                        });
                     });
                 });
             }
