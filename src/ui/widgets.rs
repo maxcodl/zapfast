@@ -1849,7 +1849,7 @@ pub fn unread_chip(
         egui::WidgetInfo::selected(
             egui::Role::Button,
             enabled,
-            selected,
+            selected != Chosen::No,
             unread_chats_label(locale, label, count),
         )
     });
@@ -3023,7 +3023,7 @@ mod tests {
         let missed = chip_said(|ui| filter_chip(ui, &palette, "Missed", 0, false));
         assert_eq!(missed, ("Missed".to_owned(), Some(Toggled::False)));
         let unread =
-            chip_said(|ui| unread_chip(ui, Locale::English, &palette, None, "Unread", 3, false));
+            chip_said(|ui| unread_chip(ui, Locale::English, &palette, None, "Unread", 3, Chosen::No));
         assert_eq!(
             unread,
             ("Unread, 3 unread chats".to_owned(), Some(Toggled::False))
