@@ -244,7 +244,12 @@ Click the sticker or outside it, or press Escape, to close it.
 Type in the search field to find stickers by emoji (😂), by a word that names
 an emoji ("laugh", "duck"), or by pack name, ignoring case and accents (`cafe`
 finds Café). Stickers carry the emojis they
-express in their metadata, as WhatsApp's own stickers do.
+express in their metadata, as WhatsApp's own stickers do, and a pack you import
+keeps the ones its file lists.
+
+Right-click a sticker in the picker and pick **Edit tags…** to give it words or
+emojis of your own to be found by. They stay on this computer: people you send
+the sticker to do not see them.
 
 Under **+**, paste a `signal.art` link from
 [signalstickers.org](https://signalstickers.org) (or click **Find packs**), or
@@ -317,7 +322,7 @@ ZapFast keeps this choice until you switch it off, send, or clear the draft.
 
 Pictures sent this way become photos, which WhatsApp shows inline but
 compresses: transparency and the file's metadata are lost. To send a picture as
-it is, choose **Send as document** in the plus menu beside the message field
+it is, choose **Send as document** in the paperclip menu in the message box
 instead. The files you select there go as documents with their own name and
 bytes, pictures included, and show as files in the review area until you send
 them.
@@ -360,8 +365,8 @@ parts of it. Opening the cropper again
 starts from your original with the crop you chose, so you can widen it back out
 without a second pass over the picture.
 
-To send a photo from your camera, choose **Take photo** in the composer's **+**
-menu. The camera opens over the window; click
+To send a photo from your camera, click the camera in the message
+box, or choose **Take photo** in the paperclip's menu. The camera opens over the window; click
 the round button or press Enter to take the photo, or press Escape or the close
 button to leave without one. The camera shows you as a mirror does, and the
 photo is taken just as shown. The photo goes to the review area and the cropper
@@ -369,7 +374,8 @@ opens on it, so you can crop or turn it, then add a caption and send it as any
 other picture. ZapFast uses the first camera it finds, and the camera turns off
 once the photo is taken, the camera is closed, or you leave the chat.
 
-Pictures and videos sent as a WhatsApp album appear together in a grid, and so
+Pictures and videos sent as a WhatsApp album appear together, two one above
+the other and more in a grid, and so
 do four or more photos in a row from one person on one day, without captions,
 when each one follows the previous within two minutes.
 Otherwise only
@@ -381,8 +387,8 @@ With automatic downloads on, each item up to 64 MiB downloads as it comes
 into view, as a single attachment does.
 **Download all** downloads every item that is not on this
 computer yet, whatever its size, as clicking each one would, and shows
-individual failures; **Save all…** copies downloaded files to a folder
-without replacing existing files. Open an item to view it individually, and
+individual failures. Right-click the album and pick **Save all…** to copy its
+downloaded files to a folder without replacing existing files. Open an item to view it individually, and
 right-click it to reply to, react to, forward or delete that item alone. A
 download that fails marks only its own item; click it to retry.
 
@@ -404,7 +410,7 @@ positions are available there, but cannot follow the moving location here.
 
 ## Locations
 
-**Send location** in the plus menu beside the message field opens a dialog that
+**Send location** in the paperclip menu in the message box opens a dialog that
 takes a spot as text: a pair of coordinates such as `-23.5505, -46.6333`, or a
 link to a spot on Google Maps, Apple Maps, OpenStreetMap, or a `geo:` URI.
 Coordinates may be separated by a comma or a space, and written with a dot or a
@@ -562,7 +568,7 @@ speed, sends no played receipt, and does not start the next voice message.
 
 ## Polls
 
-Choose **Create poll** from the plus menu beside the message field to ask a
+Choose **Create poll** from the paperclip menu in the message box to ask a
 question with 2 to 12 answers; turn off **Allow multiple answers** for a
 single choice. Click an answer to vote, and click it again to take the vote
 back. Creating polls in chats with disappearing messages is not supported

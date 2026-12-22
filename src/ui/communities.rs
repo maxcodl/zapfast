@@ -315,7 +315,10 @@ fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> egui::Respon
     );
     let name_top = rect.top() + row_layout::NAME_TOP;
     ui.painter().galley(
-        pos2(right - stamp.size().x, name_top + 1.0),
+        pos2(
+            right - stamp.size().x,
+            name_top + row_layout::stamp_drop(ui),
+        ),
         stamp.clone(),
         stamp_color,
     );

@@ -1318,6 +1318,8 @@ struct StickerChoices {
     unrecent: Option<PathBuf>,
     /// Filing a sticker into a local pack, or taking it out of one.
     pack: Option<(PathBuf, PathBuf, bool)>,
+    /// Editing the sticker's own tags.
+    tag: Option<PathBuf>,
 }
 
 /// The tab strip: Recent, Favorites, and Received, then every pack and the
@@ -1423,6 +1425,7 @@ fn shelf_strip(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         });
     if let Some(shelf) = picked {
         app.sticker_search.clear();
+        app.sticker_tagging = None;
         app.actions.push(Action::SelectStickerShelf(shelf));
     }
 }
@@ -1447,6 +1450,10 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     );
     shelf_strip(app, ui, palette);
     ui.add_space(2.0);
+    if let Some((path, text)) = app.sticker_tagging.take() {
+        tag_editor(app, ui, palette, path, text);
+        return;
+    }
     let query = app.sticker_search.trim().to_owned();
     let shelf = app.sticker_shelf.clone();
     if query.is_empty() && shelf == StickerShelf::Add {
@@ -1475,6 +1482,7 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 packs: &app.sticker_packs,
                 received: &app.stickers_received,
                 emojis: &app.sticker_emojis,
+                tags: &app.settings.sticker_tags,
             },
             &query,
         );
@@ -1610,6 +1618,10 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             member,
         });
     }
+    if let Some(path) = choices.tag {
+        let text = app.settings.sticker_tags.get(&path).cloned();
+        app.sticker_tagging = Some((path, text.unwrap_or_default()));
+    }
     if let Some((name, dir)) = delete_pack {
         app.actions
             .push(Action::ShowDialog(Dialog::ConfirmRemoveStickerPack {
@@ -1619,6 +1631,72 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     }
     if let Some(dir) = share_pack {
         app.actions.push(Action::ShareStickerPack(dir));
+    }
+}
+
+/// Edits the words and emojis that find one sticker, in place of the grid.
+fn tag_editor(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    path: PathBuf,
+    mut text: String,
+) {
+    let locale = app.locale;
+    let mut save = false;
+    let mut cancel = false;
+    ui.vertical_centered(|ui| {
+        ui.add_space(12.0);
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(120.0), Sense::hover());
+        paint_tile(ui, palette, &path, rect, response.hovered(), true);
+        ui.add_space(8.0);
+        let emojis = app.sticker_emojis.get(&path);
+        if let Some(emojis) = emojis.filter(|emojis| !emojis.is_empty()) {
+            widgets::rich_text(
+                ui,
+                &emojis.join(" "),
+                theme::regular(18.0),
+                palette.secondary,
+            );
+            ui.add_space(4.0);
+        }
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .id(egui::Id::unique("sticker-tags"))
+                .hint_text(gettext(locale, "Words or emojis, like: sad cat 😿"))
+                .font(theme::regular(14.0))
+                .desired_width(300.0_f32.min(ui.available_width())),
+        );
+        save = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        ui.add_space(6.0);
+        theme::paragraph(
+            ui,
+            gettext(
+                locale,
+                "Search finds this sticker by these. Only you see them.",
+            ),
+            theme::regular(12.5),
+            palette.secondary,
+        );
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let labels = [gettext(locale, "Save"), gettext(locale, "Cancel")];
+            let used = 170.0;
+            ui.add_space(((ui.available_width() - used) / 2.0).max(0.0));
+            save |= theme::pill_button(ui, palette, &labels[0], true).clicked();
+            cancel = theme::pill_button(ui, palette, &labels[1], false).clicked();
+        });
+    });
+    if save {
+        let text = text.trim().to_owned();
+        if text.is_empty() {
+            app.settings.sticker_tags.remove(&path);
+        } else {
+            app.settings.sticker_tags.insert(path, text);
+        }
+        app.actions.push(Action::SettingsChanged);
+    } else if !cancel {
+        app.sticker_tagging = Some((path, text));
     }
 }
 
@@ -1840,6 +1918,7 @@ fn sticker_grid(
     let remove_label = gettext(grid.locale, "Remove from favorites");
     let save_label = gettext(grid.locale, "Add to favorites");
     let unrecent_label = gettext(grid.locale, "Remove from recents");
+    let tag_label = gettext(grid.locale, "Edit tags…");
     let columns = 5;
     let gap = 6.0;
     let cell = (ui.available_width() - gap * (columns as f32 - 1.0)) / columns as f32;
@@ -1870,6 +1949,9 @@ fn sticker_grid(
                         && super::menu::item(ui, Some(Icon::X), &unrecent_label)
                     {
                         choices.unrecent = Some(path.clone());
+                    }
+                    if super::menu::item(ui, Some(Icon::Pencil), &tag_label) {
+                        choices.tag = Some(path.clone());
                     }
                     if !grid.local.is_empty() {
                         ui.separator();

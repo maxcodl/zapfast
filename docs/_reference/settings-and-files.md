@@ -140,6 +140,10 @@ name or description, in the interface language or in English.
   theme replaces the window while keeping the current chat and connection.
 - **Wallpaper**: WhatsApp's light and dark chat wallpaper colours, with or
   without doodles.
+- **Font**: your desktop's own interface font, the bundled Inter, Nunito or
+  Nunito Bold, or a popular one installed here, such as Calibri. **Import
+  font…** adds a TTF or OTF file of your own, with its bold when that file is
+  beside it, and keeps a copy in the `fonts` folder next to the settings.
 - **Zoom**: interface scale, also `Ctrl+Plus`, `Ctrl+Minus` and `Ctrl+0`.
 - **Language**: the interface language, or **Auto** to follow the system.
   Brazilian Portuguese, European Portuguese, German, Spanish, Italian, French,
@@ -148,12 +152,15 @@ name or description, in the interface language or in English.
   for a Brazilian system and European Portuguese for any other Portuguese one.
   Message contents, names, and logs are never translated.
 - **Edge lines** (on by default): the thin light line along the top of
-  selected chats, the message box and bubbles.
+  selected chats and bubbles.
+- **Chat filters** (on by default): the row of filters above the chat list.
+  Hiding it shows every chat; your labels keep their own row.
 - **Corner roundness** (100% by default): how round messages, the message box, the
   search field, the filters and the selected chat are, from square to twice
   the default.
 - **Custom title bar** (Windows and Linux, off by default): ZapFast draws
-  its own title bar instead of the desktop's. The window buttons sit in the
+  its own title bar instead of the desktop's. While it is off, Windows 11's
+  title bar takes the theme's colours. The window buttons sit in the
   top corner of whichever pane is there (the open chat's header, the info
   panel, Settings, the Calls page, the call screen), on the left or the
   right as GNOME's button layout says, or Windows' three square buttons;

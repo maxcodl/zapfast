@@ -99,6 +99,10 @@ type Draw = Box<dyn FnOnce(&mut egui::Ui, &mut App)>;
 enum Control {
     /// The control beside a titled row.
     Row(Draw),
+    /// A switch that does more than set a setting.
+    Switch(Draw),
+    /// More of the row above, laid out by itself.
+    More(Draw),
     /// A switch bound to a setting.
     Toggle(fn(&mut Settings) -> &mut bool),
     /// A switch bound to the active WhatsApp account.
@@ -127,12 +131,34 @@ impl Section {
         description: impl Into<Text>,
         control: impl FnOnce(&mut egui::Ui, &mut App) + 'static,
     ) {
+        self.titled(title, description, Control::Row(Box::new(control)));
+    }
+
+    fn switch(
+        &mut self,
+        title: impl Into<Text>,
+        description: impl Into<Text>,
+        control: impl FnOnce(&mut egui::Ui, &mut App) + 'static,
+    ) {
+        self.titled(title, description, Control::Switch(Box::new(control)));
+    }
+
+    fn titled(&mut self, title: impl Into<Text>, description: impl Into<Text>, control: Control) {
         let row = Row {
             title: title.into(),
             description: description.into(),
             keywords: Vec::new(),
         };
-        self.entries.push((row, Control::Row(Box::new(control))));
+        self.entries.push((row, control));
+    }
+
+    /// More of the row before, found by `keywords`.
+    fn more(&mut self, keywords: Vec<Text>, draw: impl FnOnce(&mut egui::Ui, &mut App) + 'static) {
+        let row = Row {
+            keywords,
+            ..Row::default()
+        };
+        self.entries.push((row, Control::More(Box::new(draw))));
     }
 
     fn toggle(
@@ -189,13 +215,25 @@ impl Section {
         }
         let palette = app.palette;
         section(ui, &palette, &title.shown, |ui| {
-            for (row, control) in entries {
+            for (index, (row, control)) in entries.into_iter().enumerate() {
+                if index > 0 && !matches!(control, Control::More(_)) {
+                    divider(ui, &palette);
+                }
                 match control {
                     Control::Row(control) => widgets::setting_row(
                         ui,
                         &palette,
                         &row.title.shown,
                         &row.description.shown,
+                        widgets::SETTING_MENU_ROOM,
+                        |ui| control(ui, app),
+                    ),
+                    Control::Switch(control) => widgets::setting_row(
+                        ui,
+                        &palette,
+                        &row.title.shown,
+                        &row.description.shown,
+                        widgets::SETTING_SWITCH_ROOM,
                         |ui| control(ui, app),
                     ),
                     Control::Toggle(field) => {
@@ -204,7 +242,7 @@ impl Section {
                     Control::AccountToggle(field) => {
                         account_toggle(ui, app, &row.title.shown, &row.description.shown, field);
                     }
-                    Control::Block(draw) => draw(ui, app),
+                    Control::Block(draw) | Control::More(draw) => draw(ui, app),
                 }
             }
         });
@@ -299,7 +337,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// Widest the settings column grows.
-const COLUMN_WIDTH: f32 = 640.0;
+const COLUMN_WIDTH: f32 = 720.0;
 /// Least space beside the settings column.
 const SIDE_MARGIN: f32 = 32.0;
 /// Space above and below the settings column.
@@ -388,11 +426,19 @@ fn sections(app: &App) -> Vec<Section> {
         Text::default()
     };
     appearance.row(translated(locale, "Theme"), detail, theme_picker);
+    appearance.more(
+        vec![
+            translated(locale, "Theme"),
+            translated(locale, "Open themes folder"),
+            translated(locale, "How to make a theme"),
+        ],
+        theme_buttons,
+    );
     appearance.row(
         translated(locale, "Font"),
         translated(
             locale,
-            "System is your desktop's interface font. Inter looks the same on every computer.",
+            "System is your desktop's interface font. Import a TTF or OTF file to use your own.",
         ),
         font_picker,
     );
@@ -405,7 +451,7 @@ fn sections(app: &App) -> Vec<Section> {
             } else {
                 wallpaper_label(app.locale, app.settings.wallpaper_color_for(palette.dark))
             };
-            if theme::soft_button(ui, &palette, Some(Icon::ChevronRight), &label, false).clicked() {
+            if page_button(ui, &palette, &label).clicked() {
                 app.actions.push(Action::Open(Page::Wallpaper));
             }
         },
@@ -417,58 +463,24 @@ fn sections(app: &App) -> Vec<Section> {
             "Ctrl+Plus and Ctrl+Minus work anywhere, and Ctrl+0 resets it.",
         )),
         move |ui, app| {
-            // The plus itself, not the room around it, ends where the other
-            // controls do. A child of its own reaches past the row without
-            // widening the rows after it.
-            let shift = egui::vec2(theme::ICON_BUTTON_PAD / 2.0, 0.0);
-            let room = ui.available_rect_before_wrap().translate(shift);
-            let row = ui;
-            let ui = &mut row.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(room)
-                    .layout(Layout::right_to_left(Align::Center)),
-            );
-            if theme::icon_button(
-                ui,
-                Icon::Plus,
-                16.0,
-                palette.secondary,
-                palette.text,
-                &crate::i18n::gettext(app.locale, "Larger"),
-            )
-            .clicked()
-            {
-                app.actions.push(Action::ZoomBy(0.1));
-            }
-            theme::text(
-                ui,
-                format!("{:.0}%", app.settings.zoom * 100.0),
-                theme::medium(13.5),
-                palette.text,
-            );
-            if theme::icon_button(
-                ui,
-                Icon::Minus,
-                16.0,
-                palette.secondary,
-                palette.text,
-                &crate::i18n::gettext(app.locale, "Smaller"),
-            )
-            .clicked()
-            {
-                app.actions.push(Action::ZoomBy(-0.1));
-            }
-            let size = ui.min_rect().size() - shift;
-            row.allocate_space(size);
+            zoom_stepper(ui, app);
         },
     );
     appearance.toggle(
         translated(locale, "Edge lines"),
         translated(
             locale,
-            "A thin light line along the top of selected chats, the message box and bubbles.",
+            "A thin light line along the top of selected chats and bubbles.",
         ),
         |settings| &mut settings.edge_lines,
+    );
+    appearance.toggle(
+        translated(locale, "Chat filters"),
+        translated(
+            locale,
+            "Show All, Unread, Private and the other filters above the chat list.",
+        ),
+        |settings| &mut settings.chat_filters,
     );
     appearance.row(
         translated(locale, "Corner roundness"),
@@ -481,7 +493,7 @@ fn sections(app: &App) -> Vec<Section> {
     appearance.row(translated(locale, "Language"), "", language_picker);
     // macOS keeps its own traffic lights over ZapFast's headers.
     if cfg!(any(windows, target_os = "linux")) {
-        appearance.row(
+        appearance.switch(
             translated(locale, "Custom title bar"),
             translated(
                 locale,
@@ -521,7 +533,7 @@ fn sections(app: &App) -> Vec<Section> {
             |settings| &mut settings.pause_other_media,
         );
     }
-    chats.row(
+    chats.switch(
         translated(locale, "Keep chats archived"),
         translated(
             locale,
@@ -560,7 +572,7 @@ fn sections(app: &App) -> Vec<Section> {
                 egui::TextEdit::singleline(&mut code)
                     .font(theme::regular(13.0))
                     .text_color(palette.text)
-                    .desired_width(220.0)
+                    .desired_width(MENU_WIDTH)
                     .hint_text(crate::i18n::gettext(app.locale, "Secret code"))
                     .password(true),
             );
@@ -609,7 +621,7 @@ fn sections(app: &App) -> Vec<Section> {
                 let selected = app.account().settings.limit_notifications;
                 let response = egui::ComboBox::from_id_salt("limit_notifications")
                     .selected_text(selected.label(locale))
-                    .width(200.0_f32.min(ui.available_width()))
+                    .width(MENU_WIDTH.min(ui.available_width()))
                     .show_ui(ui, |ui| {
                         for limit in crate::settings::NotificationLimit::ALL {
                             if theme_option(
@@ -751,7 +763,7 @@ fn sections(app: &App) -> Vec<Section> {
         );
     }
     if app.start_with_system.is_some() {
-        system.row(
+        system.switch(
             translated(locale, "Start at login"),
             translated(locale, "Starts in the tray, without a window."),
             move |ui, app| {
@@ -821,7 +833,7 @@ fn sections(app: &App) -> Vec<Section> {
                 .hint_text("socks5h://127.0.0.1:9050")
                 .font(theme::regular(13.0))
                 .text_color(palette.text)
-                .desired_width(220.0),
+                .desired_width(MENU_WIDTH),
         );
         if response.lost_focus() {
             app.actions.push(Action::SetProxy(draft.clone()));
@@ -848,7 +860,7 @@ fn sections(app: &App) -> Vec<Section> {
                 egui::TextEdit::singleline(&mut app.settings.giphy_key)
                     .font(theme::regular(13.0))
                     .text_color(palette.text)
-                    .desired_width(220.0),
+                    .desired_width(MENU_WIDTH),
             );
             if response.changed() {
                 app.actions.push(Action::SettingsChanged);
@@ -1015,7 +1027,7 @@ fn app_lock_rows(app: &App, privacy: &mut Section) {
     );
     if app.app_lock.form.is_some() {
         // Found by the same words as its row, so a search keeps them together.
-        privacy.block(
+        privacy.more(
             vec![
                 translated(locale, "App lock"),
                 translated(locale, "Lock after"),
@@ -1034,7 +1046,7 @@ fn app_lock_rows(app: &App, privacy: &mut Section) {
                 let selected = app.settings.app_lock_after;
                 let response = egui::ComboBox::from_id_salt("app_lock_after")
                     .selected_text(selected.label(app.locale))
-                    .width(200.0_f32.min(ui.available_width()))
+                    .width(MENU_WIDTH.min(ui.available_width()))
                     .show_ui(ui, |ui| {
                         for after in crate::settings::AutoLock::ALL {
                             if theme_option(
@@ -1157,7 +1169,7 @@ fn keyed(text: Text) -> Text {
     }
 }
 
-/// The theme menu and the button that opens the themes folder.
+/// The theme menu.
 fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
     let palette = app.palette;
     ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
@@ -1169,7 +1181,7 @@ fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
             .unwrap_or_else(|| app.settings.theme.said(app.locale).into_owned());
         let response = egui::ComboBox::from_id_salt("appearance_theme")
             .selected_text(" ")
-            .width(200.0_f32.min(ui.available_width()))
+            .width(MENU_WIDTH.min(ui.available_width()))
             .height(320.0)
             .show_ui(ui, |ui| {
                 for &choice in ThemeChoice::ALL {
@@ -1223,29 +1235,120 @@ fn theme_picker(ui: &mut egui::Ui, app: &mut App) {
             info.current_text_value = Some(selected.to_owned());
             info
         });
-        if theme::soft_button(
-            ui,
-            &palette,
-            Some(Icon::ExternalLink),
-            &crate::i18n::gettext(app.locale, "Open themes folder"),
-            false,
-        )
-        .clicked()
-        {
-            app.actions.push(Action::OpenThemesFolder);
-        }
-        if theme::soft_button(
-            ui,
-            &palette,
-            Some(Icon::ExternalLink),
-            &crate::i18n::gettext(app.locale, "How to make a theme"),
-            false,
-        )
-        .clicked()
-        {
-            app.actions.push(Action::OpenUrl(THEMES_GUIDE.to_owned()));
-        }
     });
+}
+
+/// Opens the themes folder, or the page on writing a theme, under the menu.
+fn theme_buttons(ui: &mut egui::Ui, app: &mut App) {
+    let palette = app.palette;
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(
+        vec2(width, widgets::SETTING_CONTROL),
+        Layout::right_to_left(Align::Center).with_main_wrap(true),
+        |ui| {
+            for (label, action) in [
+                (
+                    "How to make a theme",
+                    Action::OpenUrl(THEMES_GUIDE.to_owned()),
+                ),
+                ("Open themes folder", Action::OpenThemesFolder),
+            ] {
+                let label = crate::i18n::gettext(app.locale, label);
+                if theme::soft_button(ui, &palette, Some(Icon::ExternalLink), &label, false)
+                    .clicked()
+                {
+                    app.actions.push(action);
+                }
+            }
+        },
+    );
+    ui.add_space(10.0);
+}
+
+/// How wide a settings menu draws, which the controls made here match.
+const MENU_WIDTH: f32 = 200.0;
+
+/// A button as wide as the menus that opens a page: what is chosen there,
+/// and an arrow where a menu has its own.
+fn page_button(ui: &mut egui::Ui, palette: &Palette, label: &str) -> egui::Response {
+    let size = vec2(
+        MENU_WIDTH.min(ui.available_width()),
+        widgets::SETTING_CONTROL,
+    );
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    theme::reveal_focus(&response);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    if ui.is_rect_visible(rect) {
+        let look = *ui.style().interact(&response);
+        ui.painter()
+            .rect_filled(rect, look.corner_radius, look.weak_bg_fill);
+        let inset = ui.spacing().button_padding.x;
+        let text = widgets::line(
+            ui,
+            label,
+            theme::regular(14.0),
+            palette.text,
+            rect.width() - 28.0 - inset,
+            1,
+        );
+        let at = pos2(rect.left() + inset, rect.center().y - text.size().y / 2.0);
+        text.paint(ui, at, palette.text);
+        let arrow = Rect::from_center_size(
+            pos2(rect.right() - inset - 7.0, rect.center().y),
+            Vec2::splat(16.0),
+        );
+        theme::paint_icon(ui, Icon::ChevronRight, arrow, 16.0, palette.text);
+    }
+    theme::focus_outline(ui, response.id, rect, rect.height() / 2.0);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The zoom between its two buttons, on a plate as wide as the menus.
+fn zoom_stepper(ui: &mut egui::Ui, app: &mut App) {
+    let palette = app.palette;
+    let size = vec2(
+        MENU_WIDTH.min(ui.available_width()),
+        widgets::SETTING_CONTROL,
+    );
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let look = ui.visuals().widgets.inactive;
+    ui.painter()
+        .rect_filled(rect, look.corner_radius, look.weak_bg_fill);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        format!("{:.0}%", app.settings.zoom * 100.0),
+        theme::medium(13.5),
+        palette.text,
+    );
+    let side = 16.0 + theme::ICON_BUTTON_PAD;
+    for (icon, label, x, step) in [
+        (
+            Icon::Minus,
+            "Smaller",
+            rect.left() + rect.height() / 2.0,
+            -0.1,
+        ),
+        (
+            Icon::Plus,
+            "Larger",
+            rect.right() - rect.height() / 2.0,
+            0.1,
+        ),
+    ] {
+        let at = Rect::from_center_size(pos2(x, rect.center().y), Vec2::splat(side));
+        let button = &mut ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(label)
+                .max_rect(at)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        let label = crate::i18n::gettext(app.locale, label);
+        if theme::icon_button(button, icon, 16.0, palette.secondary, palette.text, &label).clicked()
+        {
+            app.actions.push(Action::ZoomBy(step));
+        }
+    }
 }
 
 /// The website's page on writing a theme.
@@ -1255,22 +1358,29 @@ const THEMES_GUIDE: &str = "https://zapfast.rocks/themes/";
 fn font_picker(ui: &mut egui::Ui, app: &mut App) {
     use crate::settings::FontChoice;
     let palette = app.palette;
-    let selected = app.settings.font;
-    // "Inter" is a name; "System" is a word.
-    let label = |choice: FontChoice| match choice {
+    // Typefaces have names; "System" is a word.
+    let label = |choice: &FontChoice| match choice {
         FontChoice::System => crate::i18n::gettext(app.locale, "System").into_owned(),
-        FontChoice::Inter => choice.label().to_owned(),
+        _ => choice.label().to_owned(),
     };
+    let mut action = None;
     let response = egui::ComboBox::from_id_salt("interface_font")
-        .selected_text(label(selected))
-        .width(200.0_f32.min(ui.available_width()))
+        .selected_text(label(&app.settings.font))
+        .width(MENU_WIDTH.min(ui.available_width()))
+        .height(360.0)
         .show_ui(ui, |ui| {
-            for choice in FontChoice::ALL {
-                if theme_option(ui, &palette, &label(choice), selected == choice) {
-                    app.actions.push(Action::SetFont(choice));
+            let import = crate::i18n::gettext(app.locale, "Import font…");
+            if theme_option(ui, &palette, &import, false) {
+                action = Some(Action::ImportFont);
+            }
+            ui.separator();
+            for choice in theme::typeface::choices(&app.fonts_folder()) {
+                if theme_option(ui, &palette, &label(&choice), app.settings.font == choice) {
+                    action = Some(Action::SetFont(choice));
                 }
             }
         });
+    app.actions.extend(action);
     theme::reveal_focus(&response.response);
 }
 
@@ -1283,7 +1393,7 @@ fn language_picker(ui: &mut egui::Ui, app: &mut App) {
     };
     let response = egui::ComboBox::from_id_salt("interface_language")
         .selected_text(label)
-        .width(200.0_f32.min(ui.available_width()))
+        .width(MENU_WIDTH.min(ui.available_width()))
         .show_ui(ui, |ui| {
             if theme_option(
                 ui,
@@ -1775,6 +1885,13 @@ fn storage_bar_row(
     ui.add_space(8.0);
 }
 
+/// The hairline between two settings.
+fn divider(ui: &mut egui::Ui, palette: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, palette.outline);
+    ui.add_space(10.0);
+}
+
 /// A titled group of settings on a rounded card.
 fn section(
     ui: &mut egui::Ui,
@@ -2115,13 +2232,15 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
 fn roundness_slider(ui: &mut egui::Ui, app: &mut App) {
     let label = crate::i18n::gettext(app.locale, "Corner roundness");
     let mut value = app.settings.corner_roundness;
-    theme::text(
+    let shown = theme::text(
         ui,
         format!("{value}%"),
         theme::medium(13.5),
         app.palette.text,
     );
-    ui.spacing_mut().slider_width = 150.0_f32.min(ui.available_width());
+    // The number and the slider together are as wide as a menu.
+    let track = MENU_WIDTH - shown.rect.width() - ui.spacing().item_spacing.x;
+    ui.spacing_mut().slider_width = track.min(ui.available_width());
     let response = ui.add(
         egui::Slider::new(&mut value, 0..=theme::MAX_ROUNDNESS)
             .step_by(10.0)
@@ -2162,14 +2281,21 @@ fn toggle(
     let palette = app.palette;
     let mut value = *field(&mut app.settings);
     let mut changed = false;
-    widgets::setting_row(ui, &palette, label, description, |ui| {
-        let response = widgets::switch(ui, &mut value);
-        theme::reveal_focus(&response);
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), value, label)
-        });
-        changed = response.changed();
-    });
+    widgets::setting_row(
+        ui,
+        &palette,
+        label,
+        description,
+        widgets::SETTING_SWITCH_ROOM,
+        |ui| {
+            let response = widgets::switch(ui, &mut value);
+            theme::reveal_focus(&response);
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), value, label)
+            });
+            changed = response.changed();
+        },
+    );
     if changed {
         *field(&mut app.settings) = value;
         app.actions.push(Action::SettingsChanged);
@@ -2186,14 +2312,21 @@ fn account_toggle(
     let palette = app.palette;
     let mut value = *field(&mut app.account_mut().settings);
     let mut changed = false;
-    widgets::setting_row(ui, &palette, label, description, |ui| {
-        let response = widgets::switch(ui, &mut value);
-        theme::reveal_focus(&response);
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), value, label)
-        });
-        changed = response.changed();
-    });
+    widgets::setting_row(
+        ui,
+        &palette,
+        label,
+        description,
+        widgets::SETTING_SWITCH_ROOM,
+        |ui| {
+            let response = widgets::switch(ui, &mut value);
+            theme::reveal_focus(&response);
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), value, label)
+            });
+            changed = response.changed();
+        },
+    );
     if changed {
         *field(&mut app.account_mut().settings) = value;
         app.account_mut().mark_settings_dirty();
@@ -2290,7 +2423,7 @@ fn privacy_control(ui: &mut egui::Ui, app: &mut App, kind: PrivacyKind) {
             let salt = format!("privacy_{}", kind.wire_name());
             let response = egui::ComboBox::from_id_salt(salt)
                 .selected_text(" ")
-                .width(220.0_f32.min(ui.available_width()))
+                .width(MENU_WIDTH.min(ui.available_width()))
                 .show_ui(ui, |ui| {
                     for choice in kind.choices() {
                         if theme_option(

@@ -3,6 +3,8 @@
 //! The UI uses Inter's font weights and Lucide icons. [`Palette`] holds all
 //! light and dark theme colors.
 
+pub mod typeface;
+
 use egui::{Color32, CornerRadius, Response, Sense, Stroke, Vec2};
 
 /// A local JSON palette, known by its filename in the themes directory.
@@ -857,44 +859,73 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
     crate::ui::look::install(ctx, palette);
 }
 
-/// Whether the interface is drawn in the bundled Inter instead of the
-/// platform's font (Settings, Appearance, Font).
-static INTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The chosen typeface (Settings, Appearance, Font), with its file read.
+static CHOSEN: std::sync::Mutex<Option<Chosen>> = std::sync::Mutex::new(None);
 
-/// Chooses the interface's typeface and installs it. Call it before
-/// [`install`] with the saved choice, and again when the choice changes.
-pub fn set_font(ctx: &egui::Context, font: crate::settings::FontChoice) {
-    let inter = font == crate::settings::FontChoice::Inter;
-    if INTER.swap(inter, std::sync::atomic::Ordering::AcqRel) != inter {
+struct Chosen {
+    font: crate::settings::FontChoice,
+    face: Option<typeface::Typeface>,
+}
+
+fn chosen() -> std::sync::MutexGuard<'static, Option<Chosen>> {
+    CHOSEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Chooses the interface's typeface and installs it, with imported files in
+/// `folder`. Call it before [`install`] with the saved choice, and again when
+/// the choice changes. A file that cannot be used leaves the last typeface.
+pub fn set_font(
+    ctx: &egui::Context,
+    font: &crate::settings::FontChoice,
+    folder: &std::path::Path,
+) -> Result<(), fastframe_fonts::FontError> {
+    let known = match chosen().as_ref() {
+        Some(chosen) => chosen.font == *font,
+        None => *font == crate::settings::FontChoice::System,
+    };
+    if !known {
+        let face = typeface::Typeface::load(font, folder)?;
+        *chosen() = Some(Chosen {
+            font: font.clone(),
+            face,
+        });
         install_fonts(ctx);
     }
+    Ok(())
 }
 
 /// Whether Inter is the chosen typeface.
 #[cfg(test)]
 pub fn inter_chosen() -> bool {
-    INTER.load(std::sync::atomic::Ordering::Acquire)
-}
-
-/// The typeface the interface is asked to draw with: the setting's, and
-/// always Inter in tests, so layouts do not depend on the machine.
-fn primary_font() -> fastframe_fonts::Primary {
-    if cfg!(test) || INTER.load(std::sync::atomic::Ordering::Acquire) {
-        fastframe_fonts::Primary::Inter
-    } else {
-        fastframe_fonts::Primary::System
-    }
+    chosen()
+        .as_ref()
+        .is_some_and(|chosen| chosen.font == crate::settings::FontChoice::Inter)
 }
 
 /// The chosen interface font at four weights (the platform's, or Inter
 /// where there is none), egui's own fonts behind it, and installed fonts
 /// for the scripts it lacks, hinted as the desktop asks. Inter also draws
-/// the [`tabular`] timers.
+/// the [`tabular`] timers. Tests always draw with Inter, so layouts do not
+/// depend on the machine.
 fn install_fonts(ctx: &egui::Context) {
-    let primary = primary_font();
-    let mut fonts = fastframe_fonts::FontSetup::default()
-        .primary(primary)
-        .definitions();
+    use fastframe_fonts::Primary;
+    let chosen = chosen();
+    let chosen = chosen.as_ref().filter(|_| !cfg!(test));
+    let inter = chosen.is_some_and(|chosen| chosen.font == crate::settings::FontChoice::Inter);
+    let primary = if cfg!(test) || inter {
+        Primary::Inter
+    } else {
+        Primary::System
+    };
+    let mut fonts = match chosen.and_then(|chosen| chosen.face.as_ref()) {
+        Some(face) => face.definitions(primary),
+        None => fastframe_fonts::FontSetup::default()
+            .primary(primary)
+            .definitions(),
+    };
+    typeface::centre_capitals(&mut fonts);
     add_tabular(&mut fonts);
     text_rendering().apply_to(&mut fonts);
     ctx.set_fonts(fonts);
@@ -983,6 +1014,7 @@ fastframe_icons::icons! {
         Archive => "archive",
         ArrowDown => "arrow-down",
         ArrowLeft => lucide "arrow-left",
+        AtSign => "at-sign",
         Ban => "ban",
         Bell => "bell",
         BellOff => "bell-off",

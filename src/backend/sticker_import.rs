@@ -306,8 +306,8 @@ pub fn import_signal_pack(url: &str, packs: &Path) -> Result<String, String> {
 }
 
 /// The stickers a pack's `contents.json` lists, in its order, as lower-case
-/// archive names. `None` where it is not the usual WhatsApp pack description.
-fn listed_stickers(contents: &str, bytes: &[u8]) -> Option<Vec<String>> {
+/// archive names, each with the emojis it is tagged with. `None` where it is not the usual WhatsApp pack description.
+fn listed_stickers(contents: &str, bytes: &[u8]) -> Option<Vec<(String, Vec<String>)>> {
     let folder = contents.strip_suffix("contents.json")?;
     let contents: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     let listed = contents["sticker_packs"]
@@ -315,8 +315,17 @@ fn listed_stickers(contents: &str, bytes: &[u8]) -> Option<Vec<String>> {
         .iter()
         .filter_map(|pack| pack["stickers"].as_array())
         .flatten()
-        .filter_map(|sticker| sticker["image_file"].as_str())
-        .map(|file| format!("{folder}{}", file.to_lowercase()))
+        .filter_map(|sticker| {
+            let file = sticker["image_file"].as_str()?.to_lowercase();
+            let emojis = sticker["emojis"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|emoji| emoji.as_str())
+                .flat_map(crate::sticker_meta::clean_emojis)
+                .collect();
+            Some((format!("{folder}{file}"), emojis))
+        })
         .collect();
     Some(listed)
 }
@@ -330,7 +339,7 @@ pub fn import_archive(path: &Path, packs: &Path) -> Result<String, String> {
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|error| format!("This file is not a sticker archive: {error}"))?;
     let mut title: Option<String> = None;
-    let mut listed: Vec<String> = Vec::new();
+    let mut listed: Vec<(String, Vec<String>)> = Vec::new();
     let mut pictures: Vec<(String, Vec<u8>)> = Vec::new();
     let mut budget = MAX_ARCHIVE_BYTES;
     for index in 0..archive.len() {
@@ -365,7 +374,7 @@ pub fn import_archive(path: &Path, packs: &Path) -> Result<String, String> {
             pictures.push((name, bytes));
         }
     }
-    let rank = |name: &str| listed.iter().position(|file| file == name);
+    let rank = |name: &str| listed.iter().position(|(file, _)| file == name);
     if pictures.iter().any(|(name, _)| rank(name).is_some()) {
         pictures.retain(|(name, _)| rank(name).is_some());
         pictures.sort_by_key(|(name, _)| rank(name));
@@ -380,9 +389,26 @@ pub fn import_archive(path: &Path, packs: &Path) -> Result<String, String> {
         .unwrap_or_default();
     let files: Vec<Vec<u8>> = pictures
         .into_iter()
-        .filter_map(|(_, bytes)| webp_bytes(bytes))
+        .filter_map(|(name, bytes)| {
+            let emojis = rank(&name).map_or(&[][..], |index| &listed[index].1);
+            Some(tagged(webp_bytes(bytes)?, &title, emojis))
+        })
         .collect();
     write_pack(packs, &title, files)
+}
+
+/// A sticker with its pack's name and `emojis` in its metadata, where the
+/// search and WhatsApp look for them. Unchanged without emojis.
+fn tagged(bytes: Vec<u8>, pack: &str, emojis: &[String]) -> Vec<u8> {
+    if emojis.is_empty() {
+        return bytes;
+    }
+    let info = crate::sticker_meta::StickerInfo {
+        pack_name: pack.to_owned(),
+        emojis: emojis.to_vec(),
+        ..crate::sticker_meta::read(&bytes).unwrap_or_default()
+    };
+    crate::sticker_meta::write(&bytes, &info).unwrap_or(bytes)
 }
 
 /// Unpacks a WhatsApp sticker pack zip into `dir`, in the pack's order and
@@ -435,16 +461,7 @@ pub fn extract_whatsapp_pack(
             .find(|(listed, _)| *listed == file)
             .map(|(_, emojis)| emojis.clone())
             .unwrap_or_default();
-        let bytes = if emojis.is_empty() {
-            bytes
-        } else {
-            let info = crate::sticker_meta::StickerInfo {
-                pack_name: name.to_owned(),
-                emojis,
-                ..crate::sticker_meta::read(&bytes).unwrap_or_default()
-            };
-            crate::sticker_meta::write(&bytes, &info).unwrap_or(bytes)
-        };
+        let bytes = tagged(bytes, name, &emojis);
         let path = dir.join(format!("{index:03}.webp"));
         std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
         written.push(path);
@@ -795,7 +812,12 @@ mod tests {
             ));
         }
         let listed: Vec<_> = (1..=count)
-            .map(|number| serde_json::json!({"image_file": format!("Sticker_{number}.webp")}))
+            .map(|number| {
+                serde_json::json!({
+                    "image_file": format!("Sticker_{number}.webp"),
+                    "emojis": ["😭"],
+                })
+            })
             .collect();
         let contents = serde_json::json!({"sticker_packs": [{"stickers": listed}]});
         entries.push((
@@ -820,6 +842,8 @@ mod tests {
         };
         assert_eq!(widths("Big"), (1..=60).collect::<Vec<_>>());
         assert_eq!(widths("Big 2"), [61]);
+        let last = std::fs::read(packs.join("Big 2").join("000.webp")).expect("reads");
+        assert_eq!(crate::sticker_meta::emojis(&last), ["😭"], "its tags stay");
         assert!(!packs.join("Big 3").exists());
         let _ = std::fs::remove_dir_all(root);
     }
@@ -852,10 +876,12 @@ mod tests {
         import_archive(Path::new(&path), &root).expect("imports");
         for pack in std::fs::read_dir(&root).expect("lists").flatten() {
             let (mut animated, mut still) = (0, 0);
+            let mut emojis = std::collections::HashMap::new();
             for file in std::fs::read_dir(pack.path()).expect("lists").flatten() {
                 let bytes = std::fs::read(file.path()).expect("reads");
                 let decoder = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&bytes))
                     .expect("a webp");
+                emojis.insert(file.path(), crate::sticker_meta::emojis(&bytes));
                 if decoder.has_animation() {
                     animated += 1;
                 } else {
@@ -863,6 +889,18 @@ mod tests {
                 }
             }
             eprintln!("{:?}: {animated} animated, {still} still", pack.file_name());
+            let library = crate::sticker_search::Library {
+                recent: &emojis.keys().cloned().collect::<Vec<_>>(),
+                favorites: &[],
+                packs: &[],
+                received: &[],
+                emojis: &emojis,
+                tags: &std::collections::BTreeMap::new(),
+            };
+            for word in ["cry", "sob", "party", "angry"] {
+                let found = crate::sticker_search::search(&library, word).len();
+                eprintln!("  {word}: {found}");
+            }
         }
         let _ = std::fs::remove_dir_all(root);
     }

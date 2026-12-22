@@ -741,6 +741,17 @@ fn filter_chips(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
     let palette = app.palette;
+    if app.settings.chat_filters {
+        chat_filter_chips(app, ui, &palette);
+    } else if app.chat_filter != ChatFilter::All {
+        // Without its chip, nothing would say why chats are missing.
+        app.actions.push(Action::SetChatFilter(ChatFilter::All));
+    }
+    labels::chip_row(app, ui, &palette);
+}
+
+/// The chips that narrow the list to a kind of chat.
+fn chat_filter_chips(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
     let locale = app.locale;
     ui.add_space(8.0);
     let output = widgets::chip_scroll_row(ui, "chat-filters", |ui| {
@@ -782,7 +793,7 @@ fn filter_chips(app: &mut App, ui: &mut egui::Ui) {
                 let chip = widgets::unread_chip(
                     ui,
                     app.locale,
-                    &palette,
+                    palette,
                     None,
                     filter.label(app.locale).as_ref(),
                     count,
@@ -842,7 +853,7 @@ fn filter_chips(app: &mut App, ui: &mut egui::Ui) {
                     pos2(row_left + left, row.center().y - 14.0),
                     vec2(width, 28.0),
                 );
-                widgets::chip_highlight(ui, &palette, place);
+                widgets::chip_highlight(ui, palette, place);
             }
             ui.add_space(4.0);
         })
@@ -858,7 +869,6 @@ fn filter_chips(app: &mut App, ui: &mut egui::Ui) {
             widgets::fade_right(ui, output.inner_rect, CHIP_FADE, palette.panel);
         }
     }
-    labels::chip_row(app, ui, &palette);
 }
 
 /// Stable id for a starred row, so its menu can be addressed by the demo,
@@ -1545,13 +1555,15 @@ fn locked_entry(app: &mut App, ui: &mut egui::Ui) {
         if response.hovered() {
             widgets::row_highlight(ui, &palette, rect, palette.surface_hover);
         }
-        let icon_rect =
-            Rect::from_center_size(pos2(rect.left() + 38.0, rect.center().y), Vec2::splat(22.0));
+        let icon_rect = Rect::from_center_size(
+            pos2(rect.left() + row_layout::AVATAR_CENTER, rect.center().y),
+            Vec2::splat(22.0),
+        );
         Icon::LockOpen
             .image(palette.accent, 22.0)
             .paint_at(ui, icon_rect);
         ui.painter().text(
-            pos2(rect.left() + 76.0, rect.center().y),
+            pos2(rect.left() + row_layout::TEXT_LEFT, rect.center().y),
             egui::Align2::LEFT_CENTER,
             crate::i18n::gettext(app.locale, "Locked chats"),
             theme::medium(14.5),
@@ -1772,8 +1784,10 @@ fn hit_row(app: &mut App, ui: &mut egui::Ui, hit: &Message) {
         if response.hovered() {
             widgets::row_highlight(ui, &palette, rect, palette.surface_hover);
         }
-        let avatar_rect =
-            Rect::from_center_size(pos2(rect.left() + 38.0, rect.center().y), Vec2::splat(48.0));
+        let avatar_rect = Rect::from_center_size(
+            pos2(rect.left() + row_layout::AVATAR_CENTER, rect.center().y),
+            Vec2::splat(48.0),
+        );
         let picture = app.avatar(&hit.chat);
         widgets::paint_avatar(
             ui,
@@ -1783,8 +1797,8 @@ fn hit_row(app: &mut App, ui: &mut egui::Ui, hit: &Message) {
             &hit.chat,
             picture.as_deref(),
         );
-        let left = rect.left() + 76.0;
-        let right = rect.right() - 14.0;
+        let left = rect.left() + row_layout::TEXT_LEFT;
+        let right = rect.right() - row_layout::RIGHT_INSET;
         let stamp_galley = ui.painter().layout_no_wrap(
             crate::util::chat_stamp(app.locale, hit.timestamp),
             theme::regular(11.5),
@@ -1792,7 +1806,10 @@ fn hit_row(app: &mut App, ui: &mut egui::Ui, hit: &Message) {
         );
         let name_top = rect.top() + 14.0;
         ui.painter().galley(
-            pos2(right - stamp_galley.size().x, name_top + 1.0),
+            pos2(
+                right - stamp_galley.size().x,
+                name_top + row_layout::stamp_drop(ui),
+            ),
             stamp_galley.clone(),
             palette.dim,
         );
@@ -1891,18 +1908,20 @@ pub(super) fn action_row(app: &App, ui: &mut egui::Ui, icon: Icon, label: &str) 
         if response.hovered() || response.has_focus() {
             widgets::row_highlight(ui, &palette, rect, palette.surface_hover);
         }
-        let circle =
-            Rect::from_center_size(pos2(rect.left() + 38.0, rect.center().y), Vec2::splat(48.0));
+        let circle = Rect::from_center_size(
+            pos2(rect.left() + row_layout::AVATAR_CENTER, rect.center().y),
+            Vec2::splat(48.0),
+        );
         ui.painter()
             .circle_filled(circle.center(), circle.width() / 2.0, palette.accent);
         theme::paint_icon(ui, icon, circle, 22.0, palette.on_accent);
-        let left = rect.left() + 76.0;
+        let left = rect.left() + row_layout::TEXT_LEFT;
         let line = widgets::line(
             ui,
             label,
             theme::medium(14.5),
             palette.text,
-            rect.right() - 14.0 - left,
+            rect.right() - row_layout::RIGHT_INSET - left,
             1,
         );
         line.paint(
@@ -1957,17 +1976,19 @@ fn person_row(
         } else if response.hovered() {
             widgets::row_highlight(ui, &palette, rect, palette.surface_hover);
         }
-        let avatar_rect =
-            Rect::from_center_size(pos2(rect.left() + 38.0, rect.center().y), Vec2::splat(48.0));
+        let avatar_rect = Rect::from_center_size(
+            pos2(rect.left() + row_layout::AVATAR_CENTER, rect.center().y),
+            Vec2::splat(48.0),
+        );
         let picture = app.avatar(id);
         widgets::paint_avatar(ui, &palette, avatar_rect, name, id, picture.as_deref());
-        let left = rect.left() + 76.0;
+        let left = rect.left() + row_layout::TEXT_LEFT;
         let name_line = widgets::line(
             ui,
             name,
             theme::medium(14.5),
             palette.text,
-            rect.right() - 14.0 - left,
+            rect.right() - row_layout::RIGHT_INSET - left,
             1,
         );
         name_line.paint(ui, pos2(left, rect.top() + 14.0), palette.text);
@@ -1977,7 +1998,7 @@ fn person_row(
                 detail,
                 theme::regular(13.0),
                 palette.dim,
-                rect.right() - 14.0 - left,
+                rect.right() - row_layout::RIGHT_INSET - left,
                 1,
             );
             phone_line.paint(ui, pos2(left, rect.top() + 38.0), palette.dim);
@@ -2254,7 +2275,10 @@ fn paint_row_head(
             .layout_no_wrap(stamp, theme::regular(row_layout::STAMP_SIZE), stamp_color);
     let name_top = rect.top() + row_layout::NAME_TOP;
     ui.painter().galley(
-        pos2(right - stamp_galley.size().x, name_top + 1.0),
+        pos2(
+            right - stamp_galley.size().x,
+            name_top + row_layout::stamp_drop(ui),
+        ),
         stamp_galley.clone(),
         stamp_color,
     );
@@ -2309,9 +2333,11 @@ fn paint_row_head(
         let width = widgets::mention_badge(ui, palette, pos2(badge_right - 10.0, line_y + 8.0));
         badge_right -= width + 6.0;
     }
+    // The drawn part of each icon, not the room around it, ends where the
+    // time above it does.
     if muted {
         let icon_rect =
-            Rect::from_center_size(pos2(badge_right - 10.0, line_y + 8.0), Vec2::splat(15.0));
+            Rect::from_center_size(pos2(badge_right - 6.0, line_y + 8.0), Vec2::splat(15.0));
         Icon::VolumeX
             .image(palette.dim, 15.0)
             .paint_at(ui, icon_rect);
@@ -2319,7 +2345,7 @@ fn paint_row_head(
     }
     if head.pinned {
         let icon_rect =
-            Rect::from_center_size(pos2(badge_right - 10.0, line_y + 8.0), Vec2::splat(14.0));
+            Rect::from_center_size(pos2(badge_right - 4.0, line_y + 8.0), Vec2::splat(14.0));
         Icon::Pin.image(palette.dim, 14.0).paint_at(ui, icon_rect);
         badge_right -= 22.0;
     }
@@ -2353,11 +2379,11 @@ const MENU_MIN_WIDTH: f32 = 190.0;
 pub(crate) mod row_layout {
     /// The avatar's side, and its centre's distance from the row's left.
     pub const AVATAR: f32 = 48.0;
-    pub const AVATAR_CENTER: f32 = 38.0;
+    pub const AVATAR_CENTER: f32 = 44.0;
     /// Where the name and the line under it start.
-    pub const TEXT_LEFT: f32 = 76.0;
+    pub const TEXT_LEFT: f32 = 82.0;
     /// The room right of the time and the badges.
-    pub const RIGHT_INSET: f32 = 14.0;
+    pub const RIGHT_INSET: f32 = 20.0;
     /// The top of the name, and of the line under it.
     pub const NAME_TOP: f32 = 14.0;
     pub const LINE_TOP: f32 = 38.0;
@@ -2365,6 +2391,18 @@ pub(crate) mod row_layout {
     pub const NAME_SIZE: f32 = 14.5;
     pub const LINE_SIZE: f32 = 13.0;
     pub const STAMP_SIZE: f32 = 11.5;
+
+    /// How far under the name's top the time starts, so that both stand on
+    /// one line of text.
+    pub fn stamp_drop(ui: &egui::Ui) -> f32 {
+        let baseline = |font| {
+            let galley = ui
+                .painter()
+                .layout_no_wrap("A".to_owned(), font, egui::Color32::WHITE);
+            galley.rows[0].row.glyphs[0].pos.y
+        };
+        baseline(crate::theme::medium(NAME_SIZE)) - baseline(crate::theme::regular(STAMP_SIZE))
+    }
 }
 
 /// The widest a chat row's full-message tooltip grows before it wraps.
@@ -2455,9 +2493,11 @@ pub(super) fn compact_list(app: &mut App, ui: &mut egui::Ui) {
     let order = app.visible_chat_indices();
     // Exactly the height the rail gives it: egui's least scrolled height
     // would reach past the window's bottom in a short one.
+    // No scroll bar: the strip is barely wider than the avatars it would cover.
     let mut scroll_area = egui::ScrollArea::vertical()
         .id_salt("chat-rail")
         .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .min_scrolled_height(0.0);
     let list_id = ui.make_persistent_id(egui::IdSalt::new("chat-rail"));
     if let Some(offset) = widgets::take_scroll_offset(ui.ctx(), list_id) {
@@ -3714,6 +3754,51 @@ mod tests {
             "a vertical wheel left the filter chips at {before}, now {}",
             all(&ctx).left()
         );
+    }
+
+    /// The hidden list's avatars scroll with the wheel, and no scroll bar
+    /// covers them, even with the pointer over them.
+    #[test]
+    fn the_avatar_strip_scrolls_without_a_bar() {
+        let (_directory, mut app, ids, ctx) = rail_app(40);
+        let width = super::super::rail::WIDTH;
+        let pointer = egui::pos2(width / 2.0, 200.0);
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| compact_list(&mut app, ui),
+            );
+            output.textures_delta.clear();
+            output.shapes
+        };
+        let first = |ctx: &egui::Context| {
+            ctx.data(|data| data.get_temp::<Rect>(compact_chat_id(&ids[0])))
+                .expect("the first avatar is drawn")
+                .top()
+        };
+        let mut shapes = Vec::new();
+        for _ in 0..5 {
+            shapes = frame(vec![egui::Event::PointerMoved(pointer)]);
+        }
+        let bar = shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Rect(rect)
+                if rect.rect.width() < 12.0 && rect.rect.height() > 40.0 && rect.fill.a() > 0)
+        });
+        assert!(!bar, "a scroll bar covers the avatars");
+        let before = first(&ctx);
+        frame(vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -30.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        }]);
+        frame(vec![]);
+        assert!(first(&ctx) < before - 1.0, "the wheel scrolls the avatars");
     }
 
     /// An app with `count` chats, newest first, and a context to draw it in.

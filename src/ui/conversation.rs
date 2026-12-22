@@ -1614,7 +1614,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             }
             if app.blocklist.contains(&chat.id) {
                 if app.recording.is_some() {
-                    widgets::raised(ui, &palette, composer_pill(&palette), |ui| recording_strip(app, ui));
+                    recording_strip(app, ui);
                 }
                 ui.vertical_centered(|ui| {
                     theme::text(ui, crate::i18n::gettext(app.locale, "You blocked this contact"), theme::regular(13.5), palette.secondary);
@@ -1737,9 +1737,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 (has_focus && typed(":"), has_focus && typed("@"))
             });
             if app.recording.is_some() {
-                widgets::raised(ui, &palette, composer_pill(&palette), |ui| {
-                    recording_strip(app, ui)
-                });
+                recording_strip(app, ui);
                 return;
             }
             emoji_suggestions(app, ui, id);
@@ -1783,7 +1781,13 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             let line = (line_height + COMPOSER_PADDING)
                 .round()
                 .max(COMPOSER_CONTROL);
-            let button_width = if review_send.is_some() { 0.0 } else { line };
+            // The round button stands beside the field; a review has its own.
+            let beside = if review_send.is_some() { 0.0 } else { composer_round(line) + COMPOSER_GAP };
+            // As on the phone, the camera makes room once there is a draft.
+            let camera = app.editing.is_none()
+                && app.composer.trim().is_empty()
+                && app.pending.is_empty()
+                && unsent_voice.is_none();
             let view_once = app.editing.is_none()
                 && (app.pending_supports_view_once() || app.pending_view_once);
             let view_once_width = if view_once { COMPOSER_CONTROL + ui.spacing().item_spacing.x } else { 0.0 };
@@ -1817,34 +1821,18 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 .unwrap_or(line_height)
                 .clamp(min_text_height, min_text_height * 6.0);
             let row_height = (text_height + 2.0 * field_margin).max(line);
-            let pill = widgets::raised(ui, &palette, composer_pill(&palette), |ui| {
+            let pill = composer_pill(&palette).show(ui, |ui| {
             ui.allocate_ui_with_layout(
-                vec2(ui.available_width(), row_height),
+                vec2((ui.available_width() - beside).max(0.0), row_height),
                 Layout::left_to_right(Align::Max),
                 |ui| {
-                // The plus sits in the field's rounded left end, centred as
-                // the send button is in the right one.
-                ui.add_space((line / 2.0 - PLUS_EDGE / 2.0).max(0.0));
+                // The buttons at the field's ends are centred in its rounding.
+                let end = ((line - TOOL_WIDTH) / 2.0).max(0.0);
+                ui.add_space(end);
                 if app.editing.is_none() {
-                    let tools = last_line(ui, line, |ui| theme::icon_button(
-                        ui,
-                        Icon::Plus,
-                        22.0,
-                        if app.composer_tools_open {
-                            palette.accent
-                        } else {
-                            palette.secondary
-                        },
-                        palette.text,
-                        &crate::i18n::gettext(app.locale, "Attach"),
-                    ))
-                    .tab_stop(Stop::Attach);
-                    composer_tools_menu(app, chat, &tools);
-                    // Plus and emoji sit close together, as a pair.
-                    ui.add_space(COMPOSER_PAIR_GAP - ui.spacing().item_spacing.x);
                     let smile = last_line(ui, line, |ui| theme::icon_button(
                         ui,
-                        Icon::Smile,
+                        Icon::Sticker,
                         22.0,
                         if app.picker.is_some() {
                             palette.accent
@@ -1861,16 +1849,20 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                         }
                         app.actions.push(Action::TogglePicker(PickerTab::Emoji));
                     }
-                    // The text follows the pair as closely as the emoji
-                    // follows the plus (the field's own left margin included).
+                    // The field's own left margin is part of the gap.
                     ui.add_space(COMPOSER_TEXT_GAP - ui.spacing().item_spacing.x - 8.0);
                 }
-                // The send button closes the row, flush with the field's end.
+                // The paperclip and the camera close the row.
+                let tools = match (app.editing.is_none(), camera) {
+                    (false, _) => 0.0,
+                    (true, false) => 1.0,
+                    (true, true) => 2.0,
+                } * (TOOL_WIDTH + ui.spacing().item_spacing.x);
                 let field_width =
-                    (ui.available_width() - button_width - view_once_width - ui.spacing().item_spacing.x).max(0.0);
-                // The ink is centred on the controls, not the line box: the
-                // span from a capital's top to a descender's bottom sits as far
-                // from the field's top as from its bottom. Inter's box leaves
+                    (ui.available_width() - tools - view_once_width - end).max(0.0);
+                // The ink is centred on the controls, not the line box: a
+                // capital sits as far from the field's top as from its bottom,
+                // as a descender below it does not read as height. Inter's box leaves
                 // more room above the capitals than below the descenders, and
                 // at fractional scales the glyphs round to the pixel grid off
                 // centre in it. Measured at this scale, snapped to a pixel.
@@ -2208,28 +2200,57 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 {
                     app.actions.push(Action::SetPendingViewOnce(!app.pending_view_once));
                 }
-                let ready = !app.composer.trim().is_empty()
-                    || !app.pending.is_empty()
-                    || (unsent_voice.is_some() && app.editing.is_none());
-                // An empty composer changes the send button to record.
-                let records = !ready && app.editing.is_none();
-                if review_send.is_none() {
-                last_line(ui, line, |ui| {
-                    if send_button(app, ui, button_width, ready, records)
-                        .tab_stop(Stop::Send)
-                        .clicked()
-                    {
-                        if records {
-                            app.actions.push(Action::StartRecording);
+                if app.editing.is_none() {
+                    let tools = last_line(ui, line, |ui| theme::icon_button(
+                        ui,
+                        Icon::Paperclip,
+                        22.0,
+                        if app.composer_tools_open {
+                            palette.accent
                         } else {
-                            send_click = true;
-                        }
-                    }
-                });
+                            palette.secondary
+                        },
+                        palette.text,
+                        &crate::i18n::gettext(app.locale, "Attach"),
+                    ))
+                    .tab_stop(Stop::Attach);
+                    composer_tools_menu(app, chat, &tools);
+                }
+                if camera
+                    && last_line(ui, line, |ui| theme::icon_button(
+                        ui,
+                        Icon::Camera,
+                        22.0,
+                        palette.secondary,
+                        palette.text,
+                        &crate::i18n::gettext(app.locale, "Take photo"),
+                    ))
+                    .tab_stop(Stop::Camera)
+                    .clicked()
+                {
+                    app.actions.push(Action::OpenCamera);
                 }
             },
                     );
                 });
+            let ready = !app.composer.trim().is_empty()
+                || !app.pending.is_empty()
+                || (unsent_voice.is_some() && app.editing.is_none());
+            // An empty composer changes the send button to record.
+            let records = !ready && app.editing.is_none();
+            if review_send.is_none()
+                && beside_pill(ui, pill.response.rect, line, |ui, side| {
+                    send_button(app, ui, side, ready, records)
+                })
+                .tab_stop(Stop::Send)
+                .clicked()
+            {
+                if records {
+                    app.actions.push(Action::StartRecording);
+                } else {
+                    send_click = true;
+                }
+            }
             theme::focus_outline(ui, id, pill.response.rect, palette.rounded(f32::from(COMPOSER_RADIUS)));
             ui.ctx()
                 .data_mut(|data| data.insert_temp(composer_pill_id(), pill.response.rect));
@@ -2339,17 +2360,38 @@ const COMPOSER_PADDING: f32 = 14.0;
 const COMPOSER_CONTROL: f32 = 36.0;
 /// Space between the composer's rounded field and the buttons at its ends.
 const COMPOSER_INSET: i8 = 2;
-/// Space between the plus and emoji buttons' hit areas. Each area pads its
-/// 22-point icon by six points a side, so this leaves eight between the
-/// icons, a pair.
-const COMPOSER_PAIR_GAP: f32 = -4.0;
-/// From the emoji button's edge to the text. The plus's glyph leaves more of
-/// its box empty than the round emoji's, so this is wider than the pair's
-/// gap: at it, the text starts as far from the emoji's ink as the emoji
-/// starts from the plus's.
+/// Space between the field and the round button beside it.
+pub(crate) const COMPOSER_GAP: f32 = 7.0;
+/// From the emoji button's edge to the text.
 pub(crate) const COMPOSER_TEXT_GAP: f32 = 6.0;
-/// Width of the plus button: its 22-point icon and `icon_button`'s padding.
-const PLUS_EDGE: f32 = 34.0;
+/// Width of a button in the field: its 22-point icon and `icon_button`'s
+/// padding.
+const TOOL_WIDTH: f32 = 34.0;
+
+/// The round button beside a field whose lines are `line` tall: as tall as
+/// the field with one line in it.
+fn composer_round(line: f32) -> f32 {
+    line + 2.0 * f32::from(COMPOSER_INSET)
+}
+
+/// Draws the round button after the field `pill`, on its last line. `add`
+/// gets the button's diameter.
+fn beside_pill<R>(
+    ui: &mut egui::Ui,
+    pill: Rect,
+    line: f32,
+    add: impl FnOnce(&mut egui::Ui, f32) -> R,
+) -> R {
+    let side = composer_round(line);
+    let place = Rect::from_min_size(
+        pos2(pill.right() + COMPOSER_GAP, pill.bottom() - side),
+        Vec2::splat(side),
+    );
+    let builder = egui::UiBuilder::new()
+        .max_rect(place)
+        .layout(Layout::left_to_right(Align::Center));
+    ui.scope_builder(builder, |ui| add(ui, side)).inner
+}
 
 /// The message field.
 pub(crate) fn composer_id() -> egui::Id {
@@ -2380,10 +2422,10 @@ fn whole_points(points: f32) -> i8 {
 }
 
 /// How far below the top of a composer text row the middle of its ink sits,
-/// at this scale: halfway from a capital's top to a descender's bottom.
+/// at this scale: halfway up a capital.
 fn ink_middle(ui: &egui::Ui, line_height: f32) -> f32 {
     let format = egui::TextFormat::simple(theme::regular(BODY_SIZE), Color32::WHITE);
-    let (galley, _) = crate::bidi::layout_editor(ui, "Hy", &format, f32::INFINITY, true);
+    let (galley, _) = crate::bidi::layout_editor(ui, "HH", &format, f32::INFINITY, true);
     widgets::ink_middle(&galley).unwrap_or(line_height / 2.0)
 }
 
@@ -2394,7 +2436,7 @@ fn last_line<R>(ui: &mut egui::Ui, line: f32, add: impl FnOnce(&mut egui::Ui) ->
         .inner
 }
 
-/// The composer's last button: the microphone while there is nothing to send,
+/// The round button beside the composer: the microphone while there is nothing to send,
 /// else Send (a check while editing). The two fade and scale into each other;
 /// what a click does, and the button's name, change at once.
 fn send_button(
@@ -2412,7 +2454,7 @@ fn send_button(
             if on { 1.0 } else { 0.0 },
         )
     };
-    let (filled, sends) = (morph("fill", ready), morph("icon", !records));
+    let (filled, sends) = (morph("fill", ready || records), morph("icon", !records));
     let send = if app.editing.is_some() {
         Icon::Check
     } else {
@@ -2445,7 +2487,7 @@ fn send_button(
     );
     let place = response.rect.translate(crate::motion::lean(ui, &response));
     for (icon, color, shown) in [
-        (Icon::Mic, palette.secondary, 1.0 - sends),
+        (Icon::Mic, palette.on_accent, 1.0 - sends),
         (send, send_color, sends),
     ] {
         if shown > 0.0 {
@@ -2462,6 +2504,8 @@ fn send_button(
 }
 
 /// The rounded field that holds the composer's controls, or the recorder.
+/// It lifts off the chat as a bubble does, without the light line along the
+/// top: on ends this round the line reads as a dent.
 fn composer_pill(palette: &Palette) -> Frame {
     // Glass over a vibrant conversation, as the header's.
     let (fill, edge) = if palette.vibrant() {
@@ -2472,6 +2516,7 @@ fn composer_pill(palette: &Palette) -> Frame {
     Frame::new()
         .fill(fill)
         .stroke(edge)
+        .shadow(palette.bubble_shadow())
         .corner_radius(CornerRadius::from(
             palette.rounded(f32::from(COMPOSER_RADIUS)),
         ))
@@ -2485,13 +2530,13 @@ fn composer_pill(palette: &Palette) -> Frame {
         })
 }
 
-/// The plus menu beside the composer: send files, take a photo, send
+/// The paperclip's menu in the composer: send files, take a photo, send
 /// documents or a location, or create a poll.
-fn composer_tools_menu(app: &mut App, chat: &Chat, plus: &egui::Response) {
-    let id = plus.id.with("composer-tools");
+fn composer_tools_menu(app: &mut App, chat: &Chat, clip: &egui::Response) {
+    let id = clip.id.with("composer-tools");
     let mut open = app.composer_tools_open;
     let picker_open = app.picker.is_some();
-    if plus.clicked() {
+    if clip.clicked() {
         open = !open;
         if open && picker_open {
             app.actions.push(Action::ClosePicker);
@@ -2499,7 +2544,7 @@ fn composer_tools_menu(app: &mut App, chat: &Chat, plus: &egui::Response) {
     }
     let mut draw_open = open;
     if draw_open && !picker_open {
-        egui::Popup::menu(plus)
+        egui::Popup::menu(clip)
             .id(id)
             .open_bool(&mut draw_open)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
@@ -2988,6 +3033,8 @@ struct View<'a> {
     palette: Palette,
     locale: crate::i18n::Locale,
     chat: &'a Chat,
+    /// The chat's loaded messages, for the pictures of the ones quoted.
+    messages: &'a [Message],
     me: Option<&'a str>,
     auto_download: bool,
     connected: bool,
@@ -3465,6 +3512,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         palette,
         locale: app.locale,
         chat,
+        messages: &conversation.messages,
         me: app.me.as_deref(),
         auto_download: app.account().settings.auto_download,
         connected: app.link.is_connected(),
@@ -6184,18 +6232,35 @@ fn same_run(message: &Message, next: &Message) -> bool {
         && (message.from_me || message.sender == next.sender)
 }
 
-/// Room around a bubble's contents: none around a picture that stands
-/// without one, Messages' insets in its style, WhatsApp's otherwise.
-fn bubble_margin(palette: &Palette, message: &Message, over_picture: bool) -> Margin {
+/// Room between a bubble's edge and the picture, album, call or sticker reply
+/// that fills it, as thin as WhatsApp's.
+const MEDIA_EDGE: i8 = 3;
+/// How much further in the words of such a bubble start.
+const MEDIA_TEXT_INSET: i8 = 7;
+
+/// Whether what `message` holds runs to its bubble's edge, but for
+/// [`MEDIA_EDGE`]. Messages keeps its own insets.
+fn fills_bubble(palette: &Palette, message: &Message) -> bool {
+    palette.bubbles != theme::BubbleStyle::Messages
+        && match &message.content {
+            Content::Image { .. } | Content::Call { .. } => true,
+            Content::Sticker { .. } | Content::Video { note: true, .. } => message.quoted.is_some(),
+            // Without a poster or a file a video is a file's row.
+            Content::Video { media, .. } => message.thumbnail.is_some() || media.path.is_some(),
+            _ => false,
+        }
+}
+
+/// Room around a bubble's contents: a thin edge where they fill it, none
+/// beside what stands without one, so a sticker lines up with the bubbles
+/// around it, Messages' insets in its style, and WhatsApp's otherwise.
+fn bubble_margin(palette: &Palette, message: &Message, filled: bool) -> Margin {
     if bare_picture(palette, message) {
         Margin::ZERO
-    } else if over_picture && palette.bubbles != theme::BubbleStyle::Messages {
-        Margin {
-            left: 10,
-            right: 10,
-            top: 6,
-            bottom: 6,
-        }
+    } else if filled {
+        Margin::same(MEDIA_EDGE)
+    } else if message.quoted.is_none() && loose_media_width(message).is_some() {
+        Margin::symmetric(0, 5)
     } else {
         text_margin(palette)
     }
@@ -6231,6 +6296,25 @@ fn text_margin(palette: &Palette) -> Margin {
             top: 5,
             bottom: 5,
         }
+    }
+}
+
+/// `margin` with its height shared out so that a capital sits in the middle
+/// of a one-line bubble, whichever font draws it: fonts leave different room
+/// above and below their letters.
+fn centred_margin(ui: &egui::Ui, margin: Margin) -> Margin {
+    let line = ui.painter().layout_no_wrap(
+        "HH".to_owned(),
+        theme::regular(BODY_SIZE),
+        Color32::PLACEHOLDER,
+    );
+    let low = widgets::ink_middle(&line).map_or(0.0, |middle| middle - line.size().y / 2.0);
+    let most = f32::from(margin.top.min(margin.bottom)) - 2.0;
+    let lift = low.clamp(-most, most).round() as i8;
+    Margin {
+        top: margin.top - lift,
+        bottom: margin.bottom + lift,
+        ..margin
     }
 }
 
@@ -6279,11 +6363,21 @@ fn bubble_frame(
     // the bubble closes under it as evenly as it opens above it.
     let over_picture = album.is_none() && time_over_picture(message);
     let mut tiles: Vec<(Rect, String)> = Vec::new();
-    let mut margin = bubble_margin(&palette, message, over_picture);
+    let filled = fills_bubble(&palette, message)
+        || (album.is_some() && palette.bubbles != theme::BubbleStyle::Messages);
+    let words_inset = if filled { MEDIA_TEXT_INSET } else { 0 };
+    let mut margin = bubble_margin(&palette, message, filled);
+    if palette.bubbles == theme::BubbleStyle::WhatsApp && margin == text_margin(&palette) {
+        margin = centred_margin(ui, margin);
+    }
     // A box at the very top (a quote, a link's card, a file) sits as far
     // from the bubble's top as from its side, so the two read as one even
     // frame; the bubble's text margin above a line of words would crowd it.
-    if !(show_sender && view.chat.is_group()) && !message.forwarded && opens_with_box(message) {
+    if !filled
+        && !(show_sender && view.chat.is_group())
+        && !message.forwarded
+        && opens_with_box(message)
+    {
         margin.top = margin.left;
     }
     let inner = Frame::new().inner_margin(margin).show(ui, |ui| {
@@ -6291,12 +6385,20 @@ fn bubble_frame(
         ui.spacing_mut().item_spacing.y = 4.0;
         if show_sender && view.chat.is_group() {
             let name = (view.names_or)(&message.sender, message.sender_name.as_deref());
-            let response = widgets::rich_text(
-                ui,
-                &name,
-                theme::semibold(13.0),
-                palette.sender(crate::util::hue(&message.sender)),
-            );
+            let response = Frame::new()
+                .inner_margin(Margin {
+                    top: words_inset.min(2),
+                    ..Margin::symmetric(words_inset, 0)
+                })
+                .show(ui, |ui| {
+                    widgets::rich_text(
+                        ui,
+                        &name,
+                        theme::semibold(13.0),
+                        palette.sender(crate::util::hue(&message.sender)),
+                    )
+                })
+                .inner;
             let response = ui
                 .interact(
                     response.rect,
@@ -6324,7 +6426,9 @@ fn bubble_frame(
         // Cards share the bubble's settled width: at least CARD_WIDTH and
         // no more than the cap. Text spans that width and stays left-aligned.
         // Bubbles without cards use the natural text width.
-        let inset = if palette.bubbles == theme::BubbleStyle::Messages
+        let inset = if filled {
+            2.0 * f32::from(MEDIA_EDGE)
+        } else if palette.bubbles == theme::BubbleStyle::Messages
             && !bare_picture(&palette, message)
         {
             MESSAGES_BUBBLE_MARGIN.sum().x
@@ -6384,7 +6488,7 @@ fn bubble_frame(
                     actions,
                 );
             }
-            tiles = album_content(ui, view, messages, settled.unwrap_or(cap), actions);
+            tiles = album_content(ui, view, messages, settled.unwrap_or(cap), filled, actions);
             // The row puts each member's reactions on its tile.
             ui.ctx()
                 .data_mut(|data| data.insert_temp(album_tiles_id(bubble_id), tiles.clone()));
@@ -6403,6 +6507,15 @@ fn bubble_frame(
         if over_picture && let Some(picture) = slot {
             footer_over_picture(ui, view, message, picture, starred, pinned, actions);
         } else {
+            let slot = slot.or_else(|| {
+                filled.then(|| {
+                    let inset = f32::from(MEDIA_TEXT_INSET);
+                    let width = ui.min_rect().width().max(reserve + 2.0 * inset);
+                    let (row, _) =
+                        ui.allocate_exact_size(vec2(width, FOOTER_HEIGHT), Sense::hover());
+                    row.shrink2(vec2(inset, 0.0))
+                })
+            });
             footer(ui, view, last, slot, starred, pinned, actions);
         }
         if matches!(message.content, Content::Poll { .. }) {
@@ -6422,7 +6535,10 @@ fn bubble_frame(
             interactive_buttons(ui, view, message, card, settled.unwrap_or(cap), actions);
         }
         if let Some((reserved, galley)) = forwarded {
-            let at = pos2(ui.min_rect().left(), reserved.top());
+            let at = pos2(
+                ui.min_rect().left() + f32::from(words_inset),
+                reserved.top(),
+            );
             let painted = paint_forwarded_label(ui, &palette, at, galley);
             ui.ctx().data_mut(|data| {
                 data.insert_temp(bubble_id.with("forwarded"), painted);
@@ -6693,6 +6809,9 @@ fn bubble_frame(
     };
     let menu = popup.show(|ui| {
         context_menu(ui, view, menu_target, MenuOrigin::Chat, actions);
+        if let Some(members) = album {
+            save_all_item(ui, view, members, actions);
+        }
     });
     if let Some(menu) = &menu {
         ui.ctx()
@@ -6785,12 +6904,13 @@ const LOCATION_CARD_WIDTH: f32 = 300.0;
 const CAROUSEL_GAP: f32 = 8.0;
 
 /// Returns the shared card width, bounded by [`CARD_WIDTH`] and `cap`. A
-/// sticker's or round video's reply settles on its quote's width.
+/// reply that holds a picture, a sticker or a video settles on that, so its
+/// quote never stretches the bubble past it.
 fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) -> Option<f32> {
-    if let Some(quoted) = &message.quoted
-        && let Some(media) = loose_media_width(message)
+    if message.quoted.is_some()
+        && let Some(media) = reply_media_width(&view.palette, message, cap)
     {
-        return Some(reply_quote_width(ui, view, quoted, media, cap));
+        return Some(media.max(STICKER_SIDE).min(cap));
     }
     if matches!(
         message.content,
@@ -6893,38 +7013,75 @@ fn loose_media_width(message: &Message) -> Option<f32> {
     }
 }
 
-/// The quote's width in a sticker's or round video's reply: on one line, no narrower than the
-/// media under it, so a short quote lines up with both its edges, and no
-/// wider than the quote of any other reply.
-fn reply_quote_width(
-    ui: &egui::Ui,
-    view: &View<'_>,
-    quoted: &crate::model::Quoted,
-    media: f32,
-    cap: f32,
-) -> f32 {
-    let who = quoted_sender_name(view, quoted, &crate::i18n::gettext(view.locale, "You"));
-    let summary = markup::plain(
-        &quoted.summary_in(view.locale),
-        &quote_mentions(view, quoted),
-    );
-    let line = |text: &str, font| {
-        widgets::line(ui, text, font, view.palette.text, cap.max(1.0), 1)
-            .size()
-            .x
-    };
-    let text = line(&who, theme::semibold(12.5)).max(line(&summary, theme::regular(12.5)));
-    let natural = text + QUOTE_BAR + 17.0;
-    natural
-        .max(media.min(cap))
-        .min(CARD_WIDTH.min(cap))
-        .max(0.0)
+/// Width of the media a reply holds under its quote, or `None` where the
+/// quote has a bubble of words to share.
+fn reply_media_width(palette: &Palette, message: &Message, cap: f32) -> Option<f32> {
+    let limit = cap.min(PICTURE_WIDTH);
+    match &message.content {
+        Content::Image { media, .. } if fills_bubble(palette, message) => {
+            Some(frame_size(media, None, limit, PICTURE_HEIGHT).x)
+        }
+        Content::Video {
+            media, note: false, ..
+        } if fills_bubble(palette, message) => {
+            Some(frame_size(media, Some((1280, 720)), limit, PICTURE_HEIGHT).x)
+        }
+        _ => loose_media_width(message),
+    }
+}
+
+/// Draws a reply's media in the middle of the bubble its quote settled, where
+/// it is the narrower of the two.
+fn under_quote<R>(
+    ui: &mut egui::Ui,
+    message: &Message,
+    width: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    if message.quoted.is_none() {
+        return add(ui);
+    }
+    ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Center), |ui| {
+        ui.set_width(width);
+        add(ui)
+    })
+    .inner
 }
 
 /// Width of a quote's accent bar.
 const QUOTE_BAR: f32 = 4.0;
 /// Corner radius of a quote.
 const QUOTE_RADIUS: u8 = 6;
+/// Side of the small picture at the end of a quoted photo or video.
+const QUOTE_PICTURE: f32 = 46.0;
+
+/// The small picture of a quoted photo or video, while the chat still holds
+/// the message it quotes.
+fn quoted_picture(
+    ctx: &egui::Context,
+    view: &View<'_>,
+    quoted: &crate::model::Quoted,
+) -> Option<String> {
+    let message = view
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.id == quoted.id)?;
+    let (Content::Image { media, .. } | Content::Video { media, .. }) = &message.content else {
+        return None;
+    };
+    if let Some(bytes) = message.thumbnail.as_deref() {
+        return Some(thumbnail_uri(ctx, &message.chat, &message.id, bytes));
+    }
+    let path = media
+        .path
+        .as_ref()
+        .filter(|_| matches!(message.content, Content::Image { .. }))?;
+    let uri =
+        crate::bounded_image::scaled_uri(path, Vec2::splat(QUOTE_PICTURE), ctx.pixels_per_point());
+    crate::image_cache::touch(ctx, &uri);
+    Some(uri)
+}
 
 /// Draws a stored quote and routes navigation to its source conversation.
 /// How a quoted reply is coloured inside its bubble.
@@ -7011,6 +7168,18 @@ fn quote_block(
             3.0,
         )
     });
+    let picture = quoted_picture(ui.ctx(), view, quoted);
+    let picture_width = if picture.is_some() {
+        QUOTE_PICTURE
+    } else {
+        0.0
+    };
+    // A sticker's bubble is narrow, so what it answers takes a second line.
+    let rows = if reply_media_width(&palette, message, width).is_some() {
+        2
+    } else {
+        1
+    };
     let response = Frame::new()
         .fill(colours.fill)
         .corner_radius(CornerRadius::same(radius))
@@ -7023,17 +7192,25 @@ fn quote_block(
         .show(ui, |ui| {
             // Include frame margins in the settled width. Use a bounded,
             // left-aligned layout because own bubbles inherit right-to-left flow.
-            let inner_width = (width - QUOTE_BAR - 17.0).max(0.0);
-            ui.allocate_ui_with_layout(
-                vec2(inner_width, 0.0),
-                Layout::top_down(Align::Min),
-                |ui| {
-                    ui.set_width(inner_width);
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    widgets::rich_text(ui, &who, theme::semibold(12.5), colours.name);
-                    widgets::rich_text(ui, &summary, theme::regular(12.5), colours.text);
-                },
-            );
+            let room = (width - QUOTE_BAR - 17.0).max(0.0);
+            let inner_width = (room - picture_width).max(0.0);
+            ui.allocate_ui_with_layout(vec2(room, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(room);
+                if picture.is_some() {
+                    ui.set_min_height(QUOTE_PICTURE - 11.0);
+                }
+                ui.spacing_mut().item_spacing.y = 1.0;
+                for (text, font, color, rows) in [
+                    (&who, theme::semibold(12.5), colours.name, 1),
+                    (&summary, theme::regular(12.5), colours.text, rows),
+                ] {
+                    let line = widgets::line(ui, text, font, color, inner_width.max(1.0), rows);
+                    let (rect, _) = ui.allocate_exact_size(line.size(), Sense::hover());
+                    if ui.is_rect_visible(rect) {
+                        line.paint(ui, rect.min, color);
+                    }
+                }
+            });
         })
         .response;
     // The bar runs the quote's full height along its rounded left edge.
@@ -7043,6 +7220,18 @@ fn quote_block(
     ui.painter()
         .with_clip_rect(bar.intersect(ui.clip_rect()))
         .rect_filled(response.rect, CornerRadius::same(radius), colours.bar);
+    if let Some(uri) = picture
+        && ui.is_rect_visible(response.rect)
+    {
+        let mut at = response.rect;
+        at.min.x = at.right() - QUOTE_PICTURE;
+        let corners = CornerRadius {
+            ne: radius,
+            se: radius,
+            ..CornerRadius::ZERO
+        };
+        paint_cover(ui, uri, at, corners);
+    }
     ui.ctx().data_mut(|data| {
         data.insert_temp(
             bubble_id(&view.chat.id, &message.id).with("quote"),
@@ -7062,71 +7251,56 @@ fn quote_block(
 }
 
 /// Diameter of the tinted disc behind a call entry's glyph.
-const CALL_BADGE: f32 = 36.0;
+const CALL_BADGE: f32 = 40.0;
 /// Size of the glyph inside it.
-const CALL_GLYPH: f32 = 18.0;
+const CALL_GLYPH: f32 = 20.0;
 /// Room between the disc and the words.
-const CALL_BADGE_GAP: f32 = 10.0;
+const CALL_BADGE_GAP: f32 = 12.0;
+/// Room around both inside the entry's panel.
+const CALL_PADDING: f32 = 10.0;
+/// The narrowest that panel draws, where the chat has the room.
+const CALL_WIDTH: f32 = 240.0;
 /// Room between the title and the line under it.
 const CALL_LINE_GAP: f32 = 2.0;
 /// Height of the time's line, as [`footer`] draws it.
 const FOOTER_HEIGHT: f32 = 15.0;
 
-/// Draws a call entry as WhatsApp does: the glyph in a tinted disc, centred
-/// on the title and the detail beside it, and the time at the end of the
-/// detail's line when it fits there. Painted at measured positions inside one
+/// Draws a call entry as WhatsApp does: a darker panel holding the glyph in a
+/// tinted disc, centred on the title and the detail beside it. The time takes
+/// the line under the panel. Painted at measured positions inside one
 /// allocation, so an own bubble's right-to-left layout cannot reorder or
-/// stretch it. Returns the time's slot, or `None` when the time needs a line
-/// of its own.
+/// stretch it.
 fn call_entry(
     ui: &mut egui::Ui,
     palette: &Palette,
     entry: &super::calls::Entry,
     locale: crate::i18n::Locale,
     tint: Color32,
+    fill: Color32,
     width: f32,
-    reserve: f32,
-) -> Option<Rect> {
+) {
     let title = entry.title(locale);
     let detail = entry.detail(locale);
     let title_galley =
         ui.painter()
-            .layout_no_wrap(title.clone(), theme::medium(14.0), palette.text);
+            .layout_no_wrap(title.clone(), theme::medium(14.5), palette.text);
     let detail_galley = detail.as_ref().map(|detail| {
         ui.painter()
             .layout_no_wrap(detail.clone(), theme::regular(12.5), palette.secondary)
     });
-    let detail_width = detail_galley.as_ref().map_or(0.0, |galley| galley.size().x);
-    // The time follows the detail on its line, 8 points after it as after a
-    // text's last line; with no detail it has that line to itself.
-    let gap = if detail_galley.is_some() { 8.0 } else { 0.0 };
-    let lead = CALL_BADGE + CALL_BADGE_GAP;
-    let inline = lead + detail_width + gap + reserve <= width;
-    let second_width = if inline {
-        detail_width + gap + reserve
-    } else {
-        detail_width
-    };
-    let second_height = match (&detail_galley, inline) {
-        (Some(galley), true) => galley.size().y.max(FOOTER_HEIGHT),
-        (Some(galley), false) => galley.size().y,
-        (None, true) => FOOTER_HEIGHT,
-        (None, false) => 0.0,
-    };
-    let block_height = title_galley.size().y
-        + if second_height > 0.0 {
-            CALL_LINE_GAP + second_height
-        } else {
-            0.0
-        };
-    let content_width = lead + title_galley.size().x.max(second_width);
-    // Span the bubble when a sender's name above made it wider, so the time
-    // keeps to the bubble's end as it does under text.
+    let detail_size = detail_galley.as_ref().map_or(Vec2::ZERO, |galley| {
+        galley.size() + vec2(0.0, CALL_LINE_GAP)
+    });
+    let block_height = title_galley.size().y + detail_size.y;
+    let content_width =
+        2.0 * CALL_PADDING + CALL_BADGE + CALL_BADGE_GAP + title_galley.size().x.max(detail_size.x);
+    // Span the bubble when a sender's name above made it wider.
     let row_width = content_width
+        .max(CALL_WIDTH)
         .max(ui.min_rect().width())
         .min(width.max(content_width));
     let (rect, response) = ui.allocate_exact_size(
-        vec2(row_width, block_height.max(CALL_BADGE)),
+        vec2(row_width, block_height.max(CALL_BADGE) + 2.0 * CALL_PADDING),
         Sense::hover(),
     );
     response.widget_info(|| {
@@ -7136,37 +7310,36 @@ fn call_entry(
         };
         egui::WidgetInfo::labeled(egui::Role::Label, true, label)
     });
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
     let badge = Rect::from_center_size(
-        pos2(rect.left() + CALL_BADGE / 2.0, rect.center().y),
+        pos2(
+            rect.left() + CALL_PADDING + CALL_BADGE / 2.0,
+            rect.center().y,
+        ),
         Vec2::splat(CALL_BADGE),
     );
     let text_left = badge.right() + CALL_BADGE_GAP;
     let top = rect.center().y - block_height / 2.0;
-    let second_top = top + title_galley.size().y + CALL_LINE_GAP;
-    let second_middle = second_top + second_height / 2.0;
-    if ui.is_rect_visible(rect) {
+    let detail_top = top + title_galley.size().y + CALL_LINE_GAP;
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(QUOTE_RADIUS), fill);
+    ui.painter()
+        .circle_filled(badge.center(), CALL_BADGE / 2.0, tint.gamma_multiply(0.16));
+    theme::paint_icon(
+        ui,
+        entry.icon(),
+        Rect::from_center_size(badge.center(), Vec2::splat(CALL_GLYPH)),
+        CALL_GLYPH,
+        tint,
+    );
+    ui.painter()
+        .galley(pos2(text_left, top), title_galley, palette.text);
+    if let Some(galley) = detail_galley {
         ui.painter()
-            .circle_filled(badge.center(), CALL_BADGE / 2.0, tint.gamma_multiply(0.16));
-        theme::paint_icon(
-            ui,
-            entry.icon(),
-            Rect::from_center_size(badge.center(), Vec2::splat(CALL_GLYPH)),
-            CALL_GLYPH,
-            tint,
-        );
-        ui.painter()
-            .galley(pos2(text_left, top), title_galley, palette.text);
-        if let Some(galley) = detail_galley {
-            let at = pos2(text_left, second_middle - galley.size().y / 2.0);
-            ui.painter().galley(at, galley, palette.secondary);
-        }
+            .galley(pos2(text_left, detail_top), galley, palette.secondary);
     }
-    inline.then(|| {
-        Rect::from_min_size(
-            pos2(rect.right() - reserve, second_middle - FOOTER_HEIGHT / 2.0),
-            vec2(reserve, FOOTER_HEIGHT),
-        )
-    })
 }
 
 /// Keeps row contents left-to-right inside right-aligned own bubbles.
@@ -7375,6 +7548,10 @@ fn bare_picture(palette: &Palette, message: &Message) -> bool {
 fn picture_radius(palette: &Palette, message: &Message) -> f32 {
     if bare_picture(palette, message) {
         f32::from(widgets::MESSAGES_BUBBLE_RADIUS)
+    } else if fills_bubble(palette, message) {
+        // Concentric with the bubble's own corner around it.
+        let bubble = palette.rounded(f32::from(widgets::BUBBLE_RADIUS));
+        (bubble - f32::from(MEDIA_EDGE)).max(0.0)
     } else if palette.bubbles == theme::BubbleStyle::Soft {
         10.0
     } else {
@@ -8056,6 +8233,7 @@ pub(crate) fn list_menu(
         palette: app.palette,
         locale: app.locale,
         chat,
+        messages: &[],
         me: app.me.as_deref(),
         auto_download: app.settings.auto_download,
         connected: app.link.is_connected(),
@@ -9227,7 +9405,9 @@ fn content(
             media,
             motion,
         } => {
-            let drawn = picture(ui, view, message, media, width, None, actions);
+            let drawn = under_quote(ui, message, width, |ui| {
+                picture(ui, view, message, media, width, None, actions)
+            });
             if let Some(motion) = motion {
                 motion_clip(ui, view, message, motion, drawn, actions);
             }
@@ -9239,31 +9419,32 @@ fn content(
                 return Some(drawn);
             };
             let drawn = drawn.width();
-            {
-                // Wrap the caption to the settled image or quote width.
-                let wrap = if message.quoted.is_some() {
-                    width.max(drawn)
-                } else {
-                    drawn
-                };
-                rich_body(
-                    ui,
-                    view,
-                    message,
-                    caption,
-                    wrap,
-                    Some(reserve),
-                    Some(wrap),
-                    actions,
-                )
-            }
+            // Wrap the caption to the settled image or quote width.
+            let wrap = if message.quoted.is_some() {
+                width.max(drawn)
+            } else {
+                drawn
+            };
+            let filled = fills_bubble(&palette, message);
+            caption_body(
+                ui,
+                view,
+                message,
+                caption,
+                wrap,
+                Some(reserve),
+                filled,
+                actions,
+            )
         }
         Content::Sticker {
             media,
             animated,
             audio,
         } => {
-            let drawn = picture(ui, view, message, media, width, Some(*animated), actions);
+            let drawn = under_quote(ui, message, width, |ui| {
+                picture(ui, view, message, media, width, Some(*animated), actions)
+            });
             if let Some(audio) = audio {
                 sticker_sound(ui, view, message, audio, drawn, actions);
             }
@@ -9276,25 +9457,28 @@ fn content(
             gif,
             note,
         } => {
-            let drawn = if *note {
-                video_note(ui, view, message, media, *seconds, actions)
-            } else {
-                video(ui, view, message, media, *seconds, *gif, width, actions)
-            };
+            let drawn = under_quote(ui, message, width, |ui| {
+                if *note {
+                    video_note(ui, view, message, media, *seconds, actions)
+                } else {
+                    video(ui, view, message, media, *seconds, *gif, width, actions)
+                }
+            });
             caption.as_ref().and_then(|caption| {
                 let wrap = if message.quoted.is_some() {
                     width.max(drawn)
                 } else {
                     drawn
                 };
-                rich_body(
+                let filled = fills_bubble(&palette, message);
+                caption_body(
                     ui,
                     view,
                     message,
                     caption,
                     wrap,
                     Some(reserve),
-                    Some(wrap),
+                    filled,
                     actions,
                 )
             })
@@ -9582,7 +9766,9 @@ fn content(
             } else {
                 palette.accent
             };
-            call_entry(ui, &palette, &entry, view.locale, tint, width, reserve)
+            let fill = quote_colours(&palette, own, || palette.accent).fill;
+            call_entry(ui, &palette, &entry, view.locale, tint, fill, width);
+            None
         }
         Content::Revoked => {
             mirrored_row(
@@ -9931,36 +10117,95 @@ fn carousel_arrow(
         .on_hover_text(label)
 }
 
-/// Draws WhatsApp's media-album items as one compact grid with one batch
-/// action, and returns where each member's tile was drawn.
+/// Draws the words under a picture `width` points wide, inset from its sides
+/// where the picture `filled` its bubble to the edge.
+#[allow(clippy::too_many_arguments)]
+fn caption_body(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    caption: &str,
+    width: f32,
+    reserve: Option<f32>,
+    filled: bool,
+    actions: &mut Vec<Action>,
+) -> Option<Rect> {
+    let margin = if filled {
+        Margin {
+            bottom: 2,
+            ..Margin::symmetric(MEDIA_TEXT_INSET, 0)
+        }
+    } else {
+        Margin::ZERO
+    };
+    let wrap = (width - margin.sum().x).max(0.0);
+    Frame::new()
+        .inner_margin(margin)
+        .show(ui, |ui| {
+            rich_body(
+                ui,
+                view,
+                message,
+                caption,
+                wrap,
+                reserve,
+                Some(wrap),
+                actions,
+            )
+        })
+        .inner
+}
+
+/// The message menu's entry that saves an album's downloaded files at once.
+fn save_all_item(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    messages: &[Message],
+    actions: &mut Vec<Action>,
+) {
+    let files: Vec<(PathBuf, String)> = messages
+        .iter()
+        .filter_map(|message| {
+            let path = message.content.media()?.path.as_ref()?;
+            Some((path.clone(), attachment_name(&message.content, path)))
+        })
+        .collect();
+    let label = crate::i18n::gettext(view.locale, "Save all…");
+    if !files.is_empty() && widgets::menu_item(ui, &view.palette, Some(Icon::Download), &label) {
+        actions.push(Action::SaveAttachments { files });
+    }
+}
+
+/// Draws WhatsApp's media-album items and returns where each member's tile
+/// was drawn: two one above the other, more as a grid of two columns whose
+/// last row an odd one out fills.
 fn album_content(
     ui: &mut egui::Ui,
     view: &View<'_>,
     messages: &[Message],
     width: f32,
+    filled: bool,
     actions: &mut Vec<Action>,
 ) -> Vec<(Rect, String)> {
     let gap = 3.0;
-    let columns = 2;
-    let tile = ((width - gap * (columns - 1) as f32) / columns as f32).max(80.0);
+    let columns = if messages.len() == 2 { 1 } else { 2 };
+    let tile = ((width - gap) / 2.0).max(80.0);
+    let full = tile * 2.0 + gap;
     let mut tiles = Vec::with_capacity(messages.len());
+    let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, gap);
     for (row, chunk) in messages.chunks(columns).enumerate() {
+        let size = vec2(if chunk.len() == 1 { full } else { tile }, tile);
         // An own bubble lays out right to left; the grid keeps reading order.
-        ui.allocate_ui_with_layout(
-            vec2(tile * columns as f32 + gap, tile),
-            Layout::left_to_right(Align::Min),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for (column, message) in chunk.iter().enumerate() {
-                    if let Some(rect) =
-                        album_tile(ui, view, message, vec2(tile, tile), row, column, actions)
-                    {
-                        tiles.push((rect, message.id.clone()));
-                    }
+        ui.allocate_ui_with_layout(vec2(full, tile), Layout::left_to_right(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for (column, message) in chunk.iter().enumerate() {
+                if let Some(rect) = album_tile(ui, view, message, size, row, column, actions) {
+                    tiles.push((rect, message.id.clone()));
                 }
-            },
-        );
+            }
+        });
     }
+    ui.spacing_mut().item_spacing.y = spacing;
 
     for message in messages {
         let caption = match &message.content {
@@ -9968,16 +10213,7 @@ fn album_content(
             _ => None,
         };
         if let Some(caption) = caption.filter(|caption| !caption.is_empty()) {
-            let _ = rich_body(
-                ui,
-                view,
-                message,
-                caption,
-                width,
-                None,
-                Some(width),
-                actions,
-            );
+            let _ = caption_body(ui, view, message, caption, width, None, filled, actions);
         } else if let Some(copy_rows) = view.copy_rows {
             copy_rows
                 .lock()
@@ -9995,24 +10231,6 @@ fn album_content(
                 .is_some_and(|media| media.path.is_none())
         })
         .collect();
-    let files: Vec<(PathBuf, String)> = messages
-        .iter()
-        .filter_map(|message| {
-            let path = message.content.media()?.path.as_ref()?;
-            Some((path.clone(), attachment_name(&message.content, path)))
-        })
-        .collect();
-    if !files.is_empty()
-        && theme::pill_button(
-            ui,
-            &view.palette,
-            &crate::i18n::gettext(view.locale, "Save all…"),
-            false,
-        )
-        .clicked()
-    {
-        actions.push(Action::SaveAttachments { files });
-    }
     if !missing.is_empty() {
         let downloading = missing.iter().all(|message| {
             message
@@ -10020,17 +10238,23 @@ fn album_content(
                 .media()
                 .is_some_and(|media| matches!(media.state, MediaState::Downloading))
         });
-        if theme::pill_button(
-            ui,
-            &view.palette,
-            &if downloading {
-                crate::i18n::gettext(view.locale, "Downloading…")
-            } else {
-                crate::i18n::gettext(view.locale, "Download all")
-            },
-            !downloading,
-        )
-        .clicked()
+        let label = if downloading {
+            crate::i18n::gettext(view.locale, "Downloading…")
+        } else {
+            crate::i18n::gettext(view.locale, "Download all")
+        };
+        let margin = if filled {
+            Margin::symmetric(MEDIA_TEXT_INSET, 3)
+        } else {
+            Margin::ZERO
+        };
+        if Frame::new()
+            .inner_margin(margin)
+            .show(ui, |ui| {
+                theme::pill_button(ui, &view.palette, &label, !downloading)
+            })
+            .inner
+            .clicked()
         {
             for message in missing {
                 if let Some(media) = message.content.media()
@@ -10061,6 +10285,11 @@ fn album_tile(
     actions: &mut Vec<Action>,
 ) -> Option<Rect> {
     let media = message.content.media()?;
+    let radius = if view.palette.bubbles == theme::BubbleStyle::Messages {
+        5.0
+    } else {
+        picture_radius(&view.palette, message)
+    };
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let kind = if matches!(message.content, Content::Image { .. }) {
         crate::i18n::gettext(view.locale, "Photo")
@@ -10082,7 +10311,7 @@ fn album_tile(
     });
     theme::reveal_focus(&response);
     if ui.is_rect_visible(rect) {
-        ui.painter().rect_filled(rect, 5.0, view.palette.surface);
+        ui.painter().rect_filled(rect, radius, view.palette.surface);
         let uri = media
             .path
             .as_ref()
@@ -10123,7 +10352,7 @@ fn album_tile(
                 image
                     .uv(Rect::from_center_size(pos2(0.5, 0.5), uv))
                     .fit_to_exact_size(size)
-                    .corner_radius(5.0)
+                    .corner_radius(radius)
                     .paint_at(ui, rect);
             }
         }
@@ -10164,7 +10393,7 @@ fn album_tile(
     {
         motion_clip(ui, view, message, motion, rect, actions);
     }
-    theme::focus_outline(ui, response.id, rect, 5.0);
+    theme::focus_outline(ui, response.id, rect, radius);
     // Each member keeps its own failure: the others stay usable, and a click
     // on this one retries it.
     let response = if let MediaState::Failed(error) = &media.state {
@@ -11143,7 +11372,7 @@ fn location_card(
 /// it and cut to the middle, never stretched to another shape. A video's
 /// poster can have another shape than the video it stands for (#1191).
 /// Until the picture has loaded and its shape is known, nothing is painted.
-fn paint_cover(ui: &egui::Ui, uri: String, rect: Rect, radius: f32) {
+fn paint_cover(ui: &egui::Ui, uri: String, rect: Rect, radius: impl Into<CornerRadius>) {
     let image = egui::Image::new(uri);
     let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ui.ctx(), rect.size())
     else {
@@ -11778,15 +12007,17 @@ fn video(
         );
         return width;
     }
+    let radius = picture_radius(&palette, message);
     let limit = width.min(PICTURE_WIDTH);
+    // A reply's width already settled on the video's own.
+    let height = if message.quoted.is_some() {
+        PICTURE_HEIGHT
+    } else {
+        PICTURE_HEIGHT.min(limit * 1.3)
+    };
     // Without its size, a widescreen frame that fills the bubble: the hint is
     // in pixels, so a bare 16 by 9 would shrink it to the narrowest picture.
-    let size = frame_size(
-        media,
-        Some((1280, 720)),
-        limit,
-        PICTURE_HEIGHT.min(limit * 1.3),
-    );
+    let size = frame_size(media, Some((1280, 720)), limit, height);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let playing = match (&media.path, gif) {
         (Some(path), true) => Some(animation::frame(
@@ -11799,12 +12030,8 @@ fn video(
     };
     if let Some(animation::Frame::Ready(texture)) = &playing {
         if ui.is_rect_visible(rect) {
-            ui.painter().image(
-                texture.id(),
-                rect,
-                Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
+            let uv = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+            paint_texture(ui, rect, texture.id(), uv, radius);
         }
         if response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -11826,23 +12053,23 @@ fn video(
         }
         match status.as_ref().and_then(|status| status.frame.as_ref()) {
             Some(frame) => {
-                ui.painter().rect_filled(rect, 6.0, Color32::BLACK);
+                ui.painter().rect_filled(rect, radius, Color32::BLACK);
                 paint_texture(
                     ui,
                     fit_within(frame.resolution_vec2(), rect),
                     frame.id(),
                     Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                    6.0,
+                    radius,
                 );
             }
             None => match (thumbnail, &media.path) {
                 (Some(thumbnail), _) => {
                     // Registering the poster decodes it, so it waits for the row to show.
                     let uri = thumbnail_uri(ui.ctx(), &message.chat, &message.id, thumbnail);
-                    paint_cover(ui, uri, rect, 6.0);
+                    paint_cover(ui, uri, rect, radius);
                 }
                 (None, Some(path)) => {
-                    ui.painter().rect_filled(rect, 6.0, Color32::BLACK);
+                    ui.painter().rect_filled(rect, radius, Color32::BLACK);
                     if let animation::Frame::Ready(texture) =
                         animation::frame(ui, path, rect, false)
                     {
@@ -11851,7 +12078,7 @@ fn video(
                             fit_within(texture.resolution_vec2(), rect),
                             texture.id(),
                             Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                            6.0,
+                            radius,
                         );
                     }
                 }
@@ -11861,7 +12088,7 @@ fn video(
         let state = status.as_ref().map(|status| status.state);
         if state != Some(State::Playing) {
             ui.painter()
-                .rect_filled(rect, 6.0, Color32::from_black_alpha(40));
+                .rect_filled(rect, radius, Color32::from_black_alpha(40));
             let disc = Rect::from_center_size(rect.center(), Vec2::splat(48.0));
             ui.painter()
                 .circle_filled(disc.center(), 24.0, Color32::from_black_alpha(140));
@@ -12898,75 +13125,79 @@ fn recording_strip(app: &mut App, ui: &mut egui::Ui) {
         .round()
         .max(COMPOSER_CONTROL);
     let button = row_height;
+    let beside = composer_round(row_height) + COMPOSER_GAP;
     // As in WhatsApp: discard at the start, the light and the time, the
-    // waveform across the rest, and send at the end.
-    ui.allocate_ui_with_layout(
-        vec2(ui.available_width().max(0.0), row_height),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            if theme::circle_button(
-                ui,
-                Icon::Trash,
-                button,
-                palette.surface,
-                palette.surface_hover,
-                palette.secondary,
-                crate::i18n::gettext(app.locale, "Discard").as_ref(),
-            )
-            .clicked()
-            {
-                app.actions.push(Action::CancelRecording);
-            }
-            // The light pulses red once sound arrives; while the microphone
-            // wakes it stays dim, and the time at zero.
-            let (dot, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-            let light = if listening {
-                let pulse = 0.55 + 0.45 * (elapsed.as_secs_f32() * 3.0).sin().abs();
-                palette.danger.gamma_multiply(pulse)
-            } else {
-                palette.secondary.gamma_multiply(0.5)
-            };
-            ui.painter().circle_filled(dot.center(), 5.0, light);
-            theme::text(
-                ui,
-                crate::util::duration(elapsed.as_secs() as u32),
-                theme::tabular(fastframe_fonts::Weight::Medium, 14.0),
-                palette.text,
-            );
-            // Recent audio levels, newest on the right against send.
-            let spacing = ui.spacing().item_spacing.x;
-            let wave_width = (ui.available_width() - button - spacing).max(0.0);
-            let (rect, _) = ui.allocate_exact_size(vec2(wave_width, 28.0), Sense::hover());
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(recording_wave_id(), rect));
-            let pitch = 3.0;
-            let count = (rect.width() / pitch).floor() as usize;
-            let shown = &levels[levels.len().saturating_sub(count)..];
-            for (index, level) in shown.iter().enumerate() {
-                let height = 2.0_f32 + (level * 4.0).min(1.0) * 24.0;
-                let x = rect.right() - (shown.len() - index) as f32 * pitch + 1.0;
-                ui.painter().rect_filled(
-                    Rect::from_center_size(egui::pos2(x, rect.center().y), vec2(2.0, height)),
-                    1.0,
-                    palette.accent,
+    // waveform across the rest, and send beside the field.
+    let pill = composer_pill(&palette).show(ui, |ui| {
+        ui.allocate_ui_with_layout(
+            vec2((ui.available_width() - beside).max(0.0), row_height),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if theme::circle_button(
+                    ui,
+                    Icon::Trash,
+                    button,
+                    palette.surface,
+                    palette.surface_hover,
+                    palette.secondary,
+                    crate::i18n::gettext(app.locale, "Discard").as_ref(),
+                )
+                .clicked()
+                {
+                    app.actions.push(Action::CancelRecording);
+                }
+                // The light pulses red once sound arrives; while the microphone
+                // wakes it stays dim, and the time at zero.
+                let (dot, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+                let light = if listening {
+                    let pulse = 0.55 + 0.45 * (elapsed.as_secs_f32() * 3.0).sin().abs();
+                    palette.danger.gamma_multiply(pulse)
+                } else {
+                    palette.secondary.gamma_multiply(0.5)
+                };
+                ui.painter().circle_filled(dot.center(), 5.0, light);
+                theme::text(
+                    ui,
+                    crate::util::duration(elapsed.as_secs() as u32),
+                    theme::tabular(fastframe_fonts::Weight::Medium, 14.0),
+                    palette.text,
                 );
-            }
-            if theme::circle_button(
-                ui,
-                Icon::Send,
-                button,
-                palette.accent,
-                palette.accent_hover,
-                palette.on_accent,
-                crate::i18n::gettext(app.locale, "Send").as_ref(),
-            )
-            .clicked()
-            {
-                app.actions.push(Action::SendRecording);
-            }
-        },
-    );
+                // Recent audio levels, newest on the right against send.
+                let spacing = ui.spacing().item_spacing.x;
+                let wave_width = (ui.available_width() - spacing).max(0.0);
+                let (rect, _) = ui.allocate_exact_size(vec2(wave_width, 28.0), Sense::hover());
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(recording_wave_id(), rect));
+                let pitch = 3.0;
+                let count = (rect.width() / pitch).floor() as usize;
+                let shown = &levels[levels.len().saturating_sub(count)..];
+                for (index, level) in shown.iter().enumerate() {
+                    let height = 2.0_f32 + (level * 4.0).min(1.0) * 24.0;
+                    let x = rect.right() - (shown.len() - index) as f32 * pitch + 1.0;
+                    ui.painter().rect_filled(
+                        Rect::from_center_size(egui::pos2(x, rect.center().y), vec2(2.0, height)),
+                        1.0,
+                        palette.accent,
+                    );
+                }
+            },
+        );
+    });
+    let send = beside_pill(ui, pill.response.rect, row_height, |ui, side| {
+        theme::circle_button(
+            ui,
+            Icon::Send,
+            side,
+            palette.accent,
+            palette.accent_hover,
+            palette.on_accent,
+            crate::i18n::gettext(app.locale, "Send").as_ref(),
+        )
+    });
+    if send.clicked() {
+        app.actions.push(Action::SendRecording);
+    }
 }
 
 /// Where the recorder's waveform was drawn, for layout tests.
@@ -13704,6 +13935,7 @@ END:VCARD"
             egui::TextFormat::simple(theme::regular(BODY_SIZE), Color32::WHITE),
         );
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let margin = centred_margin(ui, margin);
             let galley = ui.painter().layout_job(job.clone());
             let ink = margin.top as f32 + fastframe_ui::paint::cap_middle(&ctx, &galley);
             let bubble = (margin.top + margin.bottom) as f32 / 2.0 + galley.rect.height() / 2.0;
@@ -14126,37 +14358,7 @@ END:VCARD"
     }
 
     #[test]
-    fn a_sticker_replys_quote_spans_its_media_and_grows_only_to_a_quote_width() {
-        with_still_view(|view| {
-            let ctx = egui::Context::default();
-            crate::theme::install(&ctx);
-            let quoted = |summary: &str| crate::model::Quoted {
-                labelled: None,
-                chat: None,
-                id: "original".into(),
-                sender: "1@s.whatsapp.net".into(),
-                sender_name: Some("Ada".into()),
-                summary: summary.into(),
-                mentions: Vec::new(),
-            };
-            let long = "A long quoted message that runs well past the sticker under it.".repeat(3);
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                assert_eq!(
-                    reply_quote_width(ui, view, &quoted("Ok"), STICKER_SIDE, 600.0),
-                    STICKER_SIDE
-                );
-                assert_eq!(
-                    reply_quote_width(ui, view, &quoted(&long), STICKER_SIDE, 600.0),
-                    CARD_WIDTH
-                );
-                // A narrow window narrows the quote with the media.
-                assert_eq!(
-                    reply_quote_width(ui, view, &quoted(&long), NOTE_SIDE, 150.0),
-                    150.0
-                );
-            });
-            output.textures_delta.clear();
-        });
+    fn a_sticker_reply_is_as_wide_as_its_sticker() {
         let mut message = crate::archive::tests::message("1@s.whatsapp.net", "reply", 0, false);
         message.content = Content::Sticker {
             media: Media {
@@ -14172,6 +14374,11 @@ END:VCARD"
             audio: None,
         };
         assert_eq!(loose_media_width(&message), Some(STICKER_SIDE / 4.0));
+        assert_eq!(
+            bubble_margin(&Palette::dark(), &message, false).left,
+            0,
+            "a sticker lines up with the bubbles around it"
+        );
         assert!(
             bubbleless(&Palette::dark(), &message),
             "a sticker without a quote"
@@ -14821,6 +15028,7 @@ END:VCARD"
             palette: Palette::dark(),
             locale: app.locale,
             chat: &chat,
+            messages: &[],
             me: None,
             auto_download: app.settings.auto_download,
             connected: false,
@@ -15371,7 +15579,7 @@ mod reaction_tests {
         assert!(bare_picture(&Palette::messages_light(), &photo(None)));
         // WhatsApp's bubbles keep their frame around every picture.
         assert!(!bare_picture(&Palette::dark(), &photo(None)));
-        assert_eq!(picture_radius(&Palette::dark(), &photo(None)), 6.0);
+        assert_eq!(picture_radius(&Palette::dark(), &photo(None)), 10.0);
         // A caption, a quote or the forwarded label keep the bubble.
         assert!(!bare_picture(&messages, &photo(Some("Look"))));
         let mut forwarded = photo(None);

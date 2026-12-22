@@ -4,6 +4,8 @@
 //! where the platform refuses, the window stays opaque in the theme's
 //! colours, which still looks right.
 //!
+//! On Windows 11 the system's title bar also takes the theme's colours.
+//!
 //! The theme draws its frosted header, glass and tints itself, everywhere;
 //! only whether the desktop shows through the window is decided here, once
 //! per frame, and [`active`] tells the rest of the interface.
@@ -77,7 +79,8 @@ mod platform {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Dwm::{
-        DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+        DWMSBT_MAINWINDOW, DWMSBT_NONE, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT,
+        DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
         DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
     };
     use windows::Win32::UI::Controls::MARGINS;
@@ -89,9 +92,18 @@ mod platform {
         true
     }
 
-    /// The window last given a backdrop, whether it was dark, and whether
-    /// Windows accepted it, so DWM is asked only when something changes.
-    static APPLIED: Mutex<Option<(isize, bool, bool, bool)>> = Mutex::new(None);
+    /// What DWM was last asked for: the window, whether it wants a backdrop,
+    /// whether it is dark, and its title bar's fill and text.
+    type Asked = (isize, bool, bool, [u32; 2]);
+
+    /// The last request and whether Windows accepted the backdrop, so DWM is
+    /// asked only when something changes.
+    static APPLIED: Mutex<Option<(Asked, bool)>> = Mutex::new(None);
+
+    /// `color` as DWM takes it, 0x00BBGGRR.
+    pub(super) fn colorref(color: egui::Color32) -> u32 {
+        u32::from_le_bytes([color.r(), color.g(), color.b(), 0])
+    }
 
     pub fn apply(frame: &eframe::Frame, palette: &crate::theme::Palette, wanted: bool) -> bool {
         let Ok(handle) = frame.window_handle() else {
@@ -101,10 +113,11 @@ mod platform {
             return false;
         };
         let hwnd = HWND(handle.hwnd.get() as *mut _);
-        let key = (handle.hwnd.get(), wanted, palette.dark);
+        let caption = [colorref(palette.panel), colorref(palette.text)];
+        let key = (handle.hwnd.get(), wanted, palette.dark, caption);
         let mut applied = APPLIED.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some((window, was_wanted, dark, accepted)) = *applied
-            && (window, was_wanted, dark) == key
+        if let Some((asked, accepted)) = *applied
+            && asked == key
         {
             return accepted;
         }
@@ -144,12 +157,28 @@ mod platform {
                 cyBottomHeight: inset,
             };
             let extended = DwmExtendFrameIntoClientArea(hwnd, &margins);
-            wanted && set.is_ok() && extended.is_ok()
+            let accepted = wanted && set.is_ok() && extended.is_ok();
+            // The title bar continues the chat list's colour below it, or
+            // lets the material show. Windows 10 refuses and keeps its own.
+            let caption = if accepted {
+                [DWMWA_COLOR_DEFAULT; 2]
+            } else {
+                caption
+            };
+            for (attribute, color) in [DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR].iter().zip(&caption) {
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    *attribute,
+                    std::ptr::from_ref(color).cast(),
+                    size_of::<u32>() as u32,
+                );
+            }
+            accepted
         };
         if wanted && !accepted {
             log::info!("Mica is unavailable here; the Messages theme stays opaque");
         }
-        *applied = Some((key.0, key.1, key.2, accepted));
+        *applied = Some((key, accepted));
         accepted
     }
 }
@@ -222,6 +251,14 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// DWM reads a colour's red from the lowest byte.
+    #[cfg(windows)]
+    #[test]
+    fn title_bar_colours_are_in_windows_order() {
+        let color = egui::Color32::from_rgb(0x11, 0x22, 0x33);
+        assert_eq!(platform::colorref(color), 0x0033_2211);
+    }
 
     /// Other themes keep an opaque window wherever they always had one, and
     /// Messages asks for a transparent one only where it can show through.

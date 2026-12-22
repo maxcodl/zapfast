@@ -6,6 +6,7 @@ use egui::{
     Align, Color32, CornerRadius, Layout, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
+use egui::emath::GuiRounding as _;
 use fastframe_ui::MessageStatus;
 use fastframe_ui::paint::{self, fill_outline};
 
@@ -592,7 +593,7 @@ impl RollingCount {
         let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(badge));
         let color = self.color;
         let place = |galley: std::sync::Arc<egui::Galley>, down: f32| {
-            let min = badge.center() - galley.size() / 2.0 + vec2(0.0, down * badge.height());
+            let min = ink_centred(&galley, badge.center()) + vec2(0.0, down * badge.height());
             painter.galley(min, galley, color);
         };
         let way = self.next.as_ref().map_or(0.0, |(way, _)| *way);
@@ -601,6 +602,12 @@ impl RollingCount {
             place(next, 1.0 - way);
         }
     }
+}
+
+/// Where to paint `galley` so that what shows of it is centred on `at`: its
+/// line keeps room for accents above, which leaves a lone "@" or digit low.
+fn ink_centred(galley: &egui::Galley, at: egui::Pos2) -> egui::Pos2 {
+    at - galley.mesh_bounds.center().to_vec2()
 }
 
 /// Height of [`icon_badge`], without its ring.
@@ -641,20 +648,13 @@ pub fn icon_badge(
     outer
 }
 
-/// "@" in the round of a count badge: an unread message mentions us.
+/// "@" in the round of a count badge: an unread message mentions us. An
+/// icon, as a letter this small blurs.
 pub fn mention_badge(ui: &Ui, palette: &Palette, at: egui::Pos2) -> f32 {
-    let galley =
-        ui.painter()
-            .layout_no_wrap("@".to_owned(), theme::semibold(12.0), palette.on_accent);
-    let rect = Rect::from_center_size(at, vec2(20.0, 20.0));
-    ui.painter()
-        .circle_filled(rect.center(), 10.0, palette.accent);
-    ui.painter().galley(
-        rect.center() - galley.size() / 2.0,
-        galley,
-        palette.on_accent,
-    );
-    20.0
+    let rect = Rect::from_center_size(at, Vec2::splat(BADGE));
+    ui.painter().circle_filled(at, BADGE / 2.0, palette.accent);
+    theme::paint_icon(ui, Icon::AtSign, rect, 12.0, palette.on_accent);
+    BADGE
 }
 
 /// Empty unread reminder: the same round as a count badge, with no digit.
@@ -1146,30 +1146,35 @@ pub fn menu_frame(palette: &Palette) -> egui::Frame {
         .shadow(palette.float_shadow())
 }
 
+/// Space at the sides of an empty page's words, so they keep off its edges.
+const EMPTY_MARGIN: i8 = 24;
+
+/// What a list or a page shows while it has nothing in it.
 pub fn empty_state(ui: &mut Ui, palette: &Palette, icon: Icon, title: &str, body: &str) {
     ui.add_space(48.0);
-    ui.vertical_centered(|ui| {
-        theme::icon(ui, icon, 40.0, palette.dim);
-        ui.add_space(8.0);
-        theme::text(ui, title, theme::semibold(16.0), palette.text);
-        ui.add_space(2.0);
-        ui.add(
-            egui::Label::new(
-                egui::RichText::new(body)
-                    .font(theme::regular(13.5))
-                    .color(palette.secondary),
-            )
-            .wrap()
-            .selectable(false),
-        );
+    let inset = egui::Frame::new().inner_margin(egui::Margin::symmetric(EMPTY_MARGIN, 0));
+    inset.show(ui, |ui| {
+        ui.vertical_centered(|ui| {
+            theme::icon(ui, icon, 40.0, palette.dim);
+            ui.add_space(8.0);
+            theme::text(ui, title, theme::semibold(16.0), palette.text);
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(body)
+                        .font(theme::regular(13.5))
+                        .color(palette.secondary),
+                )
+                .wrap()
+                .selectable(false),
+            );
+        });
     });
 }
 
 /// Where the ink of `galley`'s first row centres, from its top: halfway
-/// between its first glyph's top and its second's bottom. Laid out from "Hy",
-/// that is the span from a capital's top to a descender's bottom, which reads
-/// as centred whatever mix of letters a line holds. `None` when either glyph
-/// has no ink.
+/// between its first glyph's top and its second's bottom. Laid out from "HH",
+/// that is the middle of a capital. `None` when either glyph has no ink.
 pub fn ink_middle(galley: &egui::Galley) -> Option<f32> {
     let row = galley.rows.first()?;
     let [capital, descender] = [row.glyphs.first()?, row.glyphs.get(1)?];
@@ -1338,18 +1343,37 @@ pub fn credit(ui: &mut Ui, palette: &Palette, locale: crate::i18n::Locale) -> bo
 }
 
 /// The height of a menu or button in a settings row.
-const SETTING_CONTROL: f32 = 31.0;
+pub const SETTING_CONTROL: f32 = 31.0;
+/// The room a settings row keeps for its control: a menu's width and the gap
+/// before it, or a switch's.
+pub const SETTING_MENU_ROOM: f32 = 260.0;
+pub const SETTING_SWITCH_ROOM: f32 = 76.0;
 
-/// Labeled settings row.
+/// Labeled settings row, whose control takes the last `room` points.
 pub fn setting_row(
     ui: &mut Ui,
     palette: &Palette,
     label: &str,
     description: &str,
+    room: f32,
     control: impl FnOnce(&mut Ui),
 ) {
+    // Menus and fields take the buttons' round ends.
+    let control = |ui: &mut Ui| {
+        let ends = CornerRadius::same((SETTING_CONTROL / 2.0) as u8);
+        let widgets = &mut ui.visuals_mut().widgets;
+        for state in [
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+            &mut widgets.open,
+        ] {
+            state.corner_radius = ends;
+        }
+        control(ui);
+    };
     ui.horizontal(|ui| {
-        let width = (ui.available_width() - 260.0).max(120.0);
+        let width = (ui.available_width() - room).max(120.0);
         if description.is_empty() {
             // A name alone shares its control's centre line, or that of the
             // first control where several are stacked.
@@ -1643,12 +1667,14 @@ fn shadow_mesh(palette: &Palette, rect: Rect, dark: [bool; 4]) -> egui::Shape {
 pub use fastframe_ui::paint::Side;
 
 /// Corner radius of a message bubble.
-pub const BUBBLE_RADIUS: u8 = 10;
+pub const BUBBLE_RADIUS: u8 = 13;
 /// Corner radius of a bubble in the Soft style: a single line is a pill.
 pub const SOFT_BUBBLE_RADIUS: u8 = 16;
 /// How far a bubble's tail reaches out from its side, and down from its top.
 pub const TAIL_WIDTH: f32 = 8.0;
-const TAIL_HEIGHT: f32 = 11.0;
+const TAIL_HEIGHT: f32 = 9.0;
+/// How round the tail's tip is, which shortens it by a few points.
+const TAIL_TIP: f32 = 2.0;
 
 /// The corners of a message bubble: the one its tail leaves is square.
 pub fn bubble_corners(palette: &Palette, tail: Option<Side>) -> CornerRadius {
@@ -1659,6 +1685,35 @@ pub fn bubble_corners(palette: &Palette, tail: Option<Side>) -> CornerRadius {
         None => {}
     }
     corners
+}
+
+/// The tail's tip rounded by `radius`, from its slope up from `foot` round to
+/// its level top. A sharp one is the point itself.
+fn rounded_tip(tip: egui::Pos2, foot: egui::Pos2, radius: f32) -> Vec<egui::Pos2> {
+    const STEPS: u8 = 6;
+    let slope = (foot - tip).normalized();
+    let level = vec2(slope.x.signum(), 0.0);
+    // Where the round leaves each side, from the tip.
+    let half = slope.dot(level).clamp(-1.0, 1.0).acos() / 2.0;
+    let from = (radius / half.tan()).min((foot.x - tip.x).abs());
+    if from <= 0.0 {
+        return vec![tip];
+    }
+    // A curve through both, bent toward the tip, as a circle there runs.
+    let (start, end) = (tip + slope * from, tip + level * from);
+    let radius = from * half.tan();
+    let centre = pos2(end.x, tip.y + radius);
+    let angle = |point: egui::Pos2| (point - centre).angle();
+    let (first, last) = (angle(start), angle(end));
+    // The short way round.
+    let turn = (last - first + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+        - std::f32::consts::PI;
+    (0..=STEPS)
+        .map(|step| {
+            let at = first + turn * f32::from(step) / f32::from(STEPS);
+            centre + radius * egui::Vec2::angled(at)
+        })
+        .collect()
 }
 
 /// A message bubble's backdrop: its soft shadow, its fill, and on the first
@@ -1715,11 +1770,10 @@ pub fn bubble_shape(
         };
         let top = rect.top();
         let reach = TAIL_HEIGHT * (TAIL_WIDTH + into.abs()) / TAIL_WIDTH;
-        let mut points = vec![
-            pos2(edge + into, top),
-            pos2(edge + into, top + reach),
-            pos2(edge + out, top),
-        ];
+        let tip = pos2(edge + out, top);
+        let foot = pos2(edge + into, top + reach);
+        let mut points = vec![pos2(edge + into, top), foot];
+        points.extend(rounded_tip(tip, foot, palette.rounded(TAIL_TIP)));
         // Clockwise winding either way.
         if side == Side::Right {
             points.reverse();
@@ -1728,7 +1782,20 @@ pub fn bubble_shape(
     });
     if let Some(points) = &tail_points {
         let offset = vec2(shadow.offset[0].into(), shadow.offset[1].into());
-        let points: Vec<_> = points.iter().map(|point| *point + offset).collect();
+        // A soft shadow needs no rounding, only to end where the tip does.
+        let bounds = Rect::from_points(points).translate(offset);
+        let (inner, tip) = match tail {
+            Some(Side::Right) => (bounds.left(), bounds.right()),
+            _ => (bounds.right(), bounds.left()),
+        };
+        let mut points = vec![
+            pos2(inner, bounds.top()),
+            pos2(inner, bounds.bottom()),
+            pos2(tip, bounds.top()),
+        ];
+        if tail == Some(Side::Right) {
+            points.reverse();
+        }
         shapes.push(soft_triangle(&points, shadow.color, shadow.blur.into()));
     }
     // The raised edge: the same outline a hair higher, under the fill, so
@@ -1964,15 +2031,23 @@ fn dotted_chip(
             ui.painter()
                 .circle_filled(pos2(rect.left() + 13.0, rect.center().y), 4.0, dot);
         }
+        // A capital's height is centred, so every label stands on one line
+        // whatever its letters, and the smaller number stands on it too.
+        let capital = |font| {
+            ui.painter()
+                .layout_no_wrap("H".to_owned(), font, color)
+                .mesh_bounds
+        };
+        let tall = capital(theme::medium(12.5));
         let mut pos = pos2(
             rect.left() + 9.0 + dot_width,
-            rect.center().y - text.size().y / 2.0,
+            (rect.center().y - tall.center().y).round_to_pixels(ui.pixels_per_point()),
         );
         let advance = text.size().x + gap;
         ui.painter().galley(pos, text, color);
         if let Some(number) = number {
             pos.x += advance;
-            pos.y = rect.center().y - number.size().y / 2.0;
+            pos.y += tall.bottom() - capital(theme::regular(11.5)).bottom();
             ui.painter().galley(pos, number, color);
         }
     }
@@ -1994,6 +2069,59 @@ fn unread_chats_label(locale: crate::i18n::Locale, label: &str, count: usize) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The number of a chat's badge sits in the middle of its round by what
+    /// shows of it, not by its line's height.
+    #[test]
+    fn badge_text_is_centred_by_what_shows() {
+        let ctx = egui::Context::default();
+        let at = pos2(100.0, 100.0);
+        for count in [4, 14] {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let palette = Palette::dark();
+                let id = egui::Id::unique(("badge", count));
+                badge(ui, &palette, id, at, count, false);
+            });
+            output.textures_delta.clear();
+            let text = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text),
+                    _ => None,
+                })
+                .expect("the badge's text");
+            let middle = text.pos.y + text.galley.mesh_bounds.center().y;
+            assert!((middle - at.y).abs() < 0.1, "{count}: {middle}");
+        }
+    }
+
+    /// A filter chip's name is centred in its pill by its capitals, and the
+    /// smaller count beside it stands on the same line.
+    #[test]
+    fn a_chip_and_its_count_share_a_centred_line() {
+        let ctx = egui::Context::default();
+        let mut chip = Rect::NOTHING;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            chip = dotted_chip(ui, &Palette::dark(), None, "H", 1, Chosen::No).rect;
+        });
+        output.textures_delta.clear();
+        let ink: Vec<Rect> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => {
+                    Some(text.galley.mesh_bounds.translate(text.pos.to_vec2()))
+                }
+                _ => None,
+            })
+            .collect();
+        let [name, count] = ink[..] else {
+            panic!("a name and a count: {ink:?}");
+        };
+        assert!((name.center().y - chip.center().y).abs() <= 0.5, "{name:?}");
+        assert!((name.bottom() - count.bottom()).abs() < 0.1, "{ink:?}");
+    }
 
     /// A count rolls from number to number, turns back from where it stands,
     /// and shows at once when it first appears or stays past 99.
@@ -2654,31 +2782,44 @@ mod tests {
         palette.shape.roundness = 50;
         assert_eq!(
             bubble_corners(&palette, None),
-            CornerRadius::same(BUBBLE_RADIUS / 2)
+            CornerRadius::same(BUBBLE_RADIUS.div_ceil(2))
         );
 
         let rect = Rect::from_min_size(pos2(100.0, 50.0), vec2(200.0, 40.0));
-        let palette = Palette::light();
-        for (side, outside) in [(Side::Left, 92.0), (Side::Right, 308.0)] {
+        // The tip is round, as round as chosen: sharp at 0, where it reaches
+        // the whole way out.
+        for (roundness, side, reach) in [
+            (0, Side::Left, 8.0..=8.0),
+            (0, Side::Right, 8.0..=8.0),
+            (100, Side::Left, 5.0..=6.5),
+            (100, Side::Right, 5.0..=6.5),
+            (200, Side::Left, 2.0..=4.0),
+        ] {
+            let mut palette = Palette::light();
+            palette.shape.roundness = roundness;
             let egui::Shape::Vec(shapes) =
                 bubble_shape(&palette, rect, palette.bubble_out, Some(side), 2.0, SCREEN)
             else {
                 panic!("a bubble is a list of shapes");
             };
-            // The tail's tip reaches out of the bubble at its top edge. The
-            // tail is the last filled triangle, over its shadow and edge.
-            let tip = shapes
+            // The tail is the last filled path, over its edge.
+            let tail = shapes
                 .iter()
                 .rev()
                 .find_map(|shape| match shape {
                     egui::Shape::Path(path) if path.fill == palette.bubble_out => Some(path),
                     _ => None,
                 })
-                .into_iter()
-                .flat_map(|path| path.points.iter())
-                .find(|point| !rect.contains(**point));
-            assert_eq!(tip.copied(), Some(pos2(outside, rect.top())));
+                .expect("the tail is drawn");
+            let bounds = Rect::from_points(&tail.points);
+            let out = match side {
+                Side::Left => rect.left() - bounds.left(),
+                Side::Right => bounds.right() - rect.right(),
+            };
+            assert!(reach.contains(&out), "{roundness}% {side:?}: {out}");
+            assert!((bounds.top() - rect.top()).abs() < 0.01, "{bounds:?}");
         }
+        let palette = Palette::light();
         // Later messages of a run draw no tail.
         let egui::Shape::Vec(shapes) =
             bubble_shape(&palette, rect, palette.bubble_in, None, 2.0, SCREEN)
@@ -2715,7 +2856,7 @@ mod tests {
     }
 
     /// The fingerprint [`whatsapp_bubbles_are_unchanged`] recorded.
-    const WHATSAPP_BUBBLES: u64 = 0x179b_3424_7615_2b9a;
+    const WHATSAPP_BUBBLES: u64 = 0xe006_cd76_5222_f7ce;
 
     /// Every shape-checking test below draws into this view.
     const SCREEN: egui::Rangef = egui::Rangef {

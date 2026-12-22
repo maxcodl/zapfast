@@ -2,9 +2,10 @@
 //!
 //! Stickers carry the emojis they express in their metadata. Typing 😂 finds
 //! stickers tagged 😂, typing "laugh" finds them through the emoji's name, and
-//! typing part of a pack's name lists that pack.
+//! typing part of a pack's name lists that pack. The tags people give a
+//! sticker themselves, words and emojis, find it too.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::model::StickerPack;
@@ -43,6 +44,8 @@ pub struct Library<'a> {
     pub packs: &'a [StickerPack],
     pub received: &'a [PathBuf],
     pub emojis: &'a HashMap<PathBuf, Vec<String>>,
+    /// The reader's own tags, as typed.
+    pub tags: &'a BTreeMap<PathBuf, String>,
 }
 
 /// Stickers matching `query`, favorites and recent ones first, received ones
@@ -54,29 +57,34 @@ pub fn search(library: &Library<'_>, query: &str) -> Vec<PathBuf> {
     }
     use unicode_segmentation::UnicodeSegmentation;
     // Every word or emoji in the query must be matched by the sticker.
-    let terms: Vec<HashSet<String>> = query
+    let terms: Vec<(String, HashSet<String>)> = query
         .split_whitespace()
         .flat_map(|word| {
             if emojis::get(word).is_some() || word.chars().all(|c| !c.is_alphanumeric()) {
-                word.graphemes(true).map(named_emojis).collect::<Vec<_>>()
+                word.graphemes(true).collect::<Vec<_>>()
             } else {
-                vec![named_emojis(word)]
+                vec![word]
             }
         })
+        .map(|word| (crate::util::search_key(word), named_emojis(word)))
         .collect();
     let tagged = |path: &PathBuf| {
+        let own = library.tags.get(path).map_or("", String::as_str);
+        let words = crate::util::search_key(own);
         let emojis: HashSet<String> = library
             .emojis
             .get(path)
             .into_iter()
             .flatten()
-            .map(|emoji| plain(emoji))
+            .cloned()
+            .chain(crate::sticker_meta::clean_emojis(own))
+            .map(|emoji| plain(&emoji))
             .collect();
-        !emojis.is_empty()
-            && !terms.is_empty()
-            && terms
-                .iter()
-                .all(|term| term.iter().any(|emoji| emojis.contains(emoji)))
+        !terms.is_empty()
+            && terms.iter().all(|(word, named)| {
+                named.iter().any(|emoji| emojis.contains(emoji))
+                    || (!word.is_empty() && words.contains(word))
+            })
     };
     let needle = crate::util::search_key(query);
     let mut seen = HashSet::new();
@@ -154,6 +162,11 @@ mod tests {
                 packs: &packs,
                 received: &received,
                 emojis: &emojis,
+                tags: &[(
+                    PathBuf::from("/packs/Bom dia/1.webp"),
+                    "Paimon hungry 🍔".to_owned(),
+                )]
+                .into(),
             },
             query,
         )
@@ -186,6 +199,21 @@ mod tests {
         assert_eq!(library_search("bom"), vec!["/packs/Bom dia/1.webp"]);
         assert!(library_search("   ").is_empty());
         assert!(library_search("zzzz").is_empty());
+    }
+
+    #[test]
+    fn your_own_words_and_emojis_find_a_sticker() {
+        for query in ["paimon", "HUNGRY paimon", "🍔", "burger"] {
+            assert_eq!(
+                library_search(query),
+                vec!["/packs/Bom dia/1.webp"],
+                "{query}"
+            );
+        }
+        assert!(
+            library_search("paimon frog").is_empty(),
+            "every word counts"
+        );
     }
 
     #[test]

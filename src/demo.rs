@@ -3696,6 +3696,35 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             }
             "media-replies" => media_reply_sample(app, None),
             "sticker-replies" => media_reply_sample(app, Some("sticker")),
+            // The same replies to a captioned photo, whose picture ends the quote.
+            "photo-quotes" => {
+                media_reply_sample(app, Some("sticker"));
+                let dir = app.dirs.media_cache_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                let path = stock::save_photo(&dir, stock::DUSK);
+                let caption = "The launch as we saw it from the causeway, just after sunset";
+                let rows = &mut app
+                    .conversations
+                    .get_mut(SAMPLES[0].id)
+                    .expect("the sample chat")
+                    .messages;
+                rows[0].content = Content::Image {
+                    caption: Some(caption.into()),
+                    media: Media {
+                        path: Some(path),
+                        ..media(
+                            "image/jpeg",
+                            1,
+                            Some(stock::DUSK.width),
+                            Some(stock::DUSK.height),
+                        )
+                    },
+                    motion: None,
+                };
+                for quoted in rows.iter_mut().filter_map(|row| row.quoted.as_mut()) {
+                    quoted.summary = caption.into();
+                }
+            }
             "quotes" => {
                 quote_sample(app);
                 app.scroll_to_bottom = false;
@@ -4447,6 +4476,13 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     "preview-group-0".to_owned(),
                 ));
             }
+            // The interface in the bundled Nunito.
+            "nunito" => app.settings.font = crate::settings::FontChoice::Nunito,
+            "no-filters" => app.settings.chat_filters = false,
+            // An installed typeface whose letters stand high in their lines.
+            "calibri" => {
+                app.settings.font = crate::settings::FontChoice::Installed("Calibri".into());
+            }
             "compose-emoji" => {
                 app.composer = "Andiamo 😊 con due 👍🏽 e poi testo normale".to_owned();
             }
@@ -4597,6 +4633,11 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             "groups" => app.chat_filter = crate::model::ChatFilter::Groups,
             "picker" => app.picker = Some(crate::model::PickerTab::Emoji),
             "stickers" => sticker_sample(app, crate::model::StickerShelf::Recent, ""),
+            "sticker-tags" => {
+                sticker_sample(app, crate::model::StickerShelf::Recent, "");
+                let sticker = app.stickers.first().cloned();
+                app.sticker_tagging = sticker.map(|path| (path, "sad cat".to_owned()));
+            }
             "sticker-favorites" => sticker_sample(app, crate::model::StickerShelf::Favorites, ""),
             "sticker-received" => sticker_sample(app, crate::model::StickerShelf::Received, ""),
             "sticker-pack" => {
@@ -6363,11 +6404,11 @@ mod tests {
         }
     }
 
-    /// A call in the chat is a bubble as wide as its words, on either side:
+    /// A call in the chat is a bubble as wide as its panel, on either side:
     /// in an own bubble the row runs right to left, and its text column once
     /// took every point the row offered, stretching across the transcript.
     #[test]
-    fn a_call_bubble_is_as_wide_as_its_words() {
+    fn a_call_bubble_is_as_wide_as_its_panel() {
         let mut app = app();
         let chat = SAMPLES[0].id;
         app.open_chat = Some(chat.to_owned());
@@ -6406,7 +6447,7 @@ mod tests {
         };
         let incoming = width("width-in");
         let own = width("width-out");
-        assert!(own < 240.0, "an own call bubble fits its words: {own}");
+        assert!(own < 250.0, "an own call bubble keeps to its panel: {own}");
         assert!(
             (own - incoming).abs() < 24.0,
             "both sides are alike: {own} and {incoming}"
@@ -10609,6 +10650,7 @@ mod tests {
             "new-contact-number",
             "carousel-viewer",
             "media-album",
+            "photo-quotes",
             "media-album-before",
             "media-album-replies",
             "media-album-replies,light",
@@ -10758,6 +10800,7 @@ mod tests {
             "syncing",
             "picker",
             "stickers",
+            "sticker-tags",
             "sticker-favorites",
             "sticker-received",
             "sticker-pack",
@@ -12544,7 +12587,8 @@ mod tests {
             .expect("Ada's row")
             .rect;
         assert_eq!(row.height(), crate::theme::ROW_HEIGHT);
-        let name = find(SAMPLES[0].name);
+        // Not in our contacts, so marked as their own name.
+        let name = find(&format!("~{}", SAMPLES[0].name));
         let line = find("2 updates · 1 new");
         assert_eq!(name.left(), row.left() + layout::TEXT_LEFT);
         assert_eq!(name.top(), row.top() + layout::NAME_TOP);
@@ -15659,6 +15703,44 @@ mod tests {
         assert!(tile("album-1").bottom() <= tile("album-2").top());
     }
 
+    /// Two pictures sent together stand one above the other across the
+    /// bubble, and the odd one of three fills the last row.
+    #[test]
+    fn a_short_album_fills_its_bubble() {
+        for (count, own) in [(2, false), (2, true), (3, false), (3, true)] {
+            let mut app = app();
+            media_album_sample(&mut app, true);
+            let chat = app.open_chat.clone().unwrap();
+            let messages = &mut app.conversations.get_mut(&chat).unwrap().messages;
+            messages.truncate(count);
+            for message in messages {
+                message.from_me = own;
+            }
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            render(&mut app, &ctx);
+            render(&mut app, &ctx);
+            let rect = |id: egui::Id| ctx.data(|data| data.get_temp::<egui::Rect>(id)).unwrap();
+            let tile = |index: usize| {
+                rect(crate::ui::conversation::album_tile_id(
+                    &chat,
+                    &format!("album-{index}"),
+                ))
+            };
+            let bubble = rect(crate::ui::conversation::bubble_id(&chat, "album-0").with("rect"));
+            let last = tile(count - 1);
+            assert!(
+                (last.left() - bubble.left() - 3.0).abs() < 0.6,
+                "{count} {own}"
+            );
+            assert!(
+                (bubble.right() - last.right() - 3.0).abs() < 0.6,
+                "{count} {own}"
+            );
+            assert!(tile(0).bottom() < last.top(), "{count} {own}");
+        }
+    }
+
     /// Every member's reactions show on its own tile, so a reader can tell
     /// which photo was reacted to, rather than in one row under the album
     /// (#1067); the row keeps its height.
@@ -15748,7 +15830,10 @@ mod tests {
         app.backend.record_demo_commands();
         for first_click in [true, false] {
             let nodes = accessible_nodes(&mut app, &ctx, Vec::new());
-            assert!(nodes.iter().any(|(label, _, _)| label == "Save all…"));
+            assert!(
+                !nodes.iter().any(|(label, _, _)| label == "Save all…"),
+                "saving them all is the menu's"
+            );
             let Some(pos) = nodes
                 .iter()
                 .find(|(label, _, _)| label == "Download all")
@@ -16068,7 +16153,6 @@ mod tests {
         app.attach(&ctx);
         render(&mut app, &ctx);
         let nodes = accessible_nodes(&mut app, &ctx, Vec::new());
-        assert!(nodes.iter().any(|(label, _, _)| label == "Save all…"));
         assert!(nodes.iter().any(|(label, _, _)| label == "Download all"));
         let shapes = frame_sized(&mut app, &ctx, 780.0, Vec::new());
         assert!(
@@ -16077,6 +16161,12 @@ mod tests {
                 .any(|shape| matches!(&shape.shape, egui::Shape::Text(text)
             if text.galley.text().contains("A reference for the album")))
         );
+        // The files already here are saved together from the message menu.
+        let chat = app.open_chat.clone().unwrap();
+        app.open_message_menu = Some((chat, "album-0".into()));
+        render(&mut app, &ctx);
+        let nodes = accessible_nodes(&mut app, &ctx, Vec::new());
+        assert!(nodes.iter().any(|(label, _, _)| label == "Save all…"));
     }
 
     /// Both local-date dividers and both grouped rows survive an album spanning midnight.
@@ -17795,7 +17885,9 @@ mod tests {
                             && button.corner_radius.nw >= 19
                             && button.brush.is_none()
                             && button.blur_width == 0.0
-                            && button.fill.a() > 0 =>
+                            && button.fill.a() > 0
+                            // The composer's send button, behind the preview.
+                            && button.fill != crate::theme::Palette::dark().accent =>
                     {
                         out.push(button.rect);
                     }
@@ -21447,6 +21539,30 @@ mod tests {
         click(&mut app, ChatFilter::Groups);
         assert_eq!(app.chat_filter, ChatFilter::All);
         assert_eq!(app.visible_chats().len(), everything);
+    }
+
+    /// Chat filters in Settings hides the row and the filter it had on, and
+    /// the list moves up into its place.
+    #[test]
+    fn hidden_chat_filters_leave_every_chat_in_the_list() {
+        use crate::model::ChatFilter;
+        let mut app = app();
+        app.chat_filter = ChatFilter::Groups;
+        app.settings.chat_filters = false;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        render(&mut app, &ctx);
+        assert_eq!(app.chat_filter, ChatFilter::All);
+        let chip = |ctx: &egui::Context| {
+            ctx.data(|data| {
+                data.get_temp::<egui::Rect>(crate::ui::chats::filter_chip_id(ChatFilter::All))
+            })
+        };
+        assert!(chip(&ctx).is_none(), "no chip is drawn");
+        app.settings.chat_filters = true;
+        render(&mut app, &ctx);
+        assert!(chip(&ctx).is_some());
     }
 
     #[test]
@@ -25413,7 +25529,7 @@ mod tests {
                     // The quote sits above the media, inset from the bubble.
                     assert!(quote.center().y < bubble.center().y, "{theme}: {id}");
                     assert!(quote.height() * 2.0 < bubble.height());
-                    assert!(bubble.shrink(4.0).contains_rect(quote), "{theme}: {id}");
+                    assert!(bubble.shrink(2.9).contains_rect(quote), "{theme}: {id}");
                     let footer = ctx
                         .data(|data| {
                             data.get_temp::<egui::Rect>(crate::ui::conversation::footer_id(
@@ -25898,8 +26014,8 @@ mod tests {
     #[test]
     fn the_composers_text_centres_on_its_controls_at_every_scale() {
         use crate::ui::focus::Stop;
-        const DRAFT: &str = "Hy";
-        for scale in [1.0_f32, 1.25, 1.333_333, 1.5, 2.0] {
+        const DRAFT: &str = "HH";
+        for scale in [1.0_f32, 1.1, 1.25, 1.333_333, 1.5, 2.0] {
             let mut app = app();
             app.composer = DRAFT.into();
             let ctx = egui::Context::default();
@@ -26331,10 +26447,10 @@ mod tests {
 
     /// A call entry draws as WhatsApp's: the glyph's disc centred on the
     /// title and detail together, the detail under the title at its start,
-    /// and the time on the detail's line at the bubble's end, on both sides
+    /// and the time on a line of its own at the bubble's end, on both sides
     /// of a group, where a sender's name heads the bubble.
     #[test]
-    fn a_call_entry_centres_its_glyph_and_tucks_its_time_beside_the_detail() {
+    fn a_call_entry_centres_its_glyph_over_its_time() {
         let mut app = app();
         apply_flags(&mut app, Some("call-bubbles"));
         let chat = SAMPLES[1].id;
@@ -26356,7 +26472,7 @@ mod tests {
         while let Some(shape) = stack.pop() {
             match shape {
                 egui::Shape::Vec(shapes) => stack.extend(shapes.iter()),
-                egui::Shape::Circle(circle) if (circle.radius - 18.0).abs() < 0.01 => {
+                egui::Shape::Circle(circle) if (circle.radius - 20.0).abs() < 0.01 => {
                     discs.push(circle.center);
                 }
                 _ => {}
@@ -26396,7 +26512,7 @@ mod tests {
                 "{}: the time stays inside the bubble's padding",
                 message.id
             );
-            match entry.detail(app.locale) {
+            let last = match entry.detail(app.locale) {
                 Some(detail) => {
                     let detail = painted_ink(&shapes, &detail)
                         .into_iter()
@@ -26409,35 +26525,22 @@ mod tests {
                         message.id
                     );
                     assert!(detail.top() >= title.bottom(), "{}", message.id);
-                    let block = (title.top() + detail.bottom()) / 2.0;
-                    assert!(
-                        (disc.y - block).abs() <= 1.0,
-                        "{}: the disc centres on {}, the words on {block}",
-                        message.id,
-                        disc.y
-                    );
-                    assert!(
-                        (footer.center().y - detail.center().y).abs() <= 0.5,
-                        "{}: the time sits on the detail's line",
-                        message.id
-                    );
-                    assert!(
-                        footer.left() >= detail.right() + 8.0,
-                        "{}: the time follows the detail",
-                        message.id
-                    );
+                    detail
                 }
-                None => {
-                    assert!(footer.top() >= title.bottom(), "{}", message.id);
-                    let block = (title.top() + footer.bottom()) / 2.0;
-                    assert!(
-                        (disc.y - block).abs() <= 1.0,
-                        "{}: the disc centres on {}, title and time on {block}",
-                        message.id,
-                        disc.y
-                    );
-                }
-            }
+                None => title,
+            };
+            let block = (title.top() + last.bottom()) / 2.0;
+            assert!(
+                (disc.y - block).abs() <= 1.0,
+                "{}: the disc centres on {}, the words on {block}",
+                message.id,
+                disc.y
+            );
+            assert!(
+                footer.top() >= disc.y + 20.0 && footer.top() >= last.bottom(),
+                "{}: the time has a line of its own",
+                message.id
+            );
         }
     }
 
@@ -26561,7 +26664,8 @@ mod tests {
     }
 
     /// The emoji and @mention suggestion lists sit on the composer as the
-    /// strips do: as wide as it, and a strip's gap above it.
+    /// strips do: as wide as it with its round button, and a strip's gap
+    /// above it.
     #[test]
     fn suggestion_lists_sit_close_above_the_composer() {
         for page in ["emoji-complete", "mention"] {
@@ -26582,6 +26686,11 @@ mod tests {
                 list.expect("the list is drawn"),
                 pill.expect("the composer"),
             );
+            let (_, send) = crate::ui::focus::stops(&ctx)
+                .into_iter()
+                .find(|(stop, _)| *stop == crate::ui::focus::Stop::Send)
+                .expect("the round button");
+            let send = ctx.read_response(send).expect("the round button").rect;
             let gap = pill.top() - list.bottom();
             assert!(
                 (gap - crate::ui::conversation::STRIP_GAP).abs() < 0.5,
@@ -26589,8 +26698,8 @@ mod tests {
             );
             assert!(
                 (list.left() - pill.left()).abs() < 0.5
-                    && (list.right() - pill.right()).abs() < 0.5,
-                "{page}: the list {list:?} spans the composer {pill:?}"
+                    && (list.right() - send.right()).abs() < 0.5,
+                "{page}: the list {list:?} spans the composer {pill:?} to {send:?}"
             );
         }
     }
@@ -26809,52 +26918,46 @@ mod tests {
         }
     }
 
-    /// The send button sits evenly in the field's rounded end: as far from
-    /// its right edge as from its top and bottom.
+    /// As on the phone: the round button stands beside the field, as tall as
+    /// it, and the emoji button and the last one in the field mirror each
+    /// other in its rounded ends. The camera leaves once there is a draft.
     #[test]
-    fn the_send_button_is_inset_evenly_in_the_field() {
-        let mut app = app();
-        app.composer = "A synthetic draft".into();
-        let ctx = egui::Context::default();
-        app.attach(&ctx);
-        render(&mut app, &ctx);
-        for _ in 0..3 {
-            frame_sized(&mut app, &ctx, 780.0, Vec::new());
+    fn the_round_button_stands_beside_the_field() {
+        use crate::ui::focus::{Stop, control};
+        for draft in ["", "A synthetic draft"] {
+            let mut app = app();
+            app.composer = draft.into();
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            render(&mut app, &ctx);
+            for _ in 0..3 {
+                frame_sized(&mut app, &ctx, 780.0, Vec::new());
+            }
+            let pill = ctx
+                .data(|data| {
+                    data.get_temp::<egui::Rect>(crate::ui::conversation::composer_pill_id())
+                })
+                .expect("the composer is drawn");
+            let rect = |stop| ctx.read_response(control(&ctx, stop)?).map(|it| it.rect);
+            let send = rect(Stop::Send).expect("the round button");
+            let gap = send.left() - pill.right();
+            assert!(
+                (gap - crate::ui::conversation::COMPOSER_GAP).abs() < 0.5,
+                "{draft:?}: {gap} between the field and the button"
+            );
+            assert!(
+                (send.top() - pill.top()).abs() < 0.5
+                    && (send.bottom() - pill.bottom()).abs() < 0.5,
+                "{draft:?}: {send:?} beside {pill:?}"
+            );
+            let camera = rect(Stop::Camera);
+            assert_eq!(camera.is_some(), draft.is_empty());
+            let clip = rect(Stop::Attach).expect("the paperclip");
+            let last = camera.unwrap_or(clip);
+            let left = rect(Stop::Emoji).expect("emoji").center().x - pill.left();
+            let right = pill.right() - last.center().x;
+            assert!((left - right).abs() <= 1.0, "{draft:?}: {left} and {right}");
         }
-        let pill = ctx
-            .data(|data| data.get_temp::<egui::Rect>(crate::ui::conversation::composer_pill_id()))
-            .expect("the composer is drawn");
-        let id = crate::ui::focus::stops(&ctx)
-            .into_iter()
-            .find(|(stop, _)| *stop == crate::ui::focus::Stop::Send)
-            .map(|(_, id)| id)
-            .expect("send is drawn");
-        let send = ctx.read_response(id).unwrap().rect;
-        let right = pill.right() - send.right();
-        let bottom = pill.bottom() - send.bottom();
-        assert!(
-            (right - bottom).abs() <= 1.0,
-            "send is {right} from the right and {bottom} from the bottom"
-        );
-        // The plus mirrors it in the left end, and emoji stays close by.
-        let rect = |stop| {
-            let id = crate::ui::focus::stops(&ctx)
-                .into_iter()
-                .find(|(found, _)| *found == stop)
-                .map(|(_, id)| id)
-                .unwrap_or_else(|| panic!("{stop:?} is drawn"));
-            ctx.read_response(id).unwrap().rect
-        };
-        let plus = rect(crate::ui::focus::Stop::Attach);
-        let emoji = rect(crate::ui::focus::Stop::Emoji);
-        let left = plus.center().x - pill.left();
-        let right = pill.right() - send.center().x;
-        assert!(
-            (left - right).abs() <= 1.0,
-            "plus centre is {left} from the left, send's {right} from the right"
-        );
-        let apart = emoji.center().x - plus.center().x;
-        assert!(apart <= 32.0, "plus and emoji are {apart} apart");
     }
 
     /// The recorder runs discard, time, waveform and send from left to right,
@@ -27106,11 +27209,12 @@ mod tests {
             }
             // The same on macOS: the rail carries Settings there too, beside
             // the app menu.
-            let expected = vec![
+            let mut expected = vec![
                 Stop::Composer,
                 Stop::Send,
                 Stop::Attach,
                 Stop::Emoji,
+                Stop::Camera,
                 Stop::ChatSearch,
                 Stop::Messages,
                 Stop::Chats,
@@ -27132,6 +27236,10 @@ mod tests {
                 Stop::Groups,
                 Stop::Channels,
             ];
+            if ready {
+                // The camera makes room for the words.
+                expected.retain(|stop| *stop != Stop::Camera);
+            }
             assert_eq!(
                 crate::ui::focus::stops(&ctx)
                     .iter()
@@ -27230,6 +27338,7 @@ mod tests {
                         Stop::Send,
                         Stop::Attach,
                         Stop::Emoji,
+                        Stop::Camera,
                         Stop::ChatSearch,
                         Stop::Messages,
                         Stop::Chats,
@@ -29324,12 +29433,12 @@ mod bubble_detail_tests {
                 "{id}: the time sits in the picture's bottom corner ({footer:?} in {picture:?})"
             );
             assert!(
-                frame.bottom() - picture.bottom() <= 7.0,
+                frame.bottom() - picture.bottom() <= 3.5,
                 "{id}: no strip under the picture ({picture:?} in {frame:?})"
             );
             assert!(
-                (frame.left() + 10.0 - picture.left()).abs() < 0.5
-                    && (frame.right() - 10.0 - picture.right()).abs() < 0.5,
+                (frame.left() + 3.0 - picture.left()).abs() < 0.5
+                    && (frame.right() - 3.0 - picture.right()).abs() < 0.5,
                 "{id}: the bubble wraps the picture ({picture:?} in {frame:?})"
             );
         }
@@ -29457,7 +29566,7 @@ mod bubble_detail_tests {
         for width in [1400.0, 1800.0] {
             frames(&mut app, &ctx, egui::vec2(width, 900.0));
             let drawn = column(&ctx);
-            assert!((drawn.span() - 640.0).abs() < 0.5, "{drawn:?}");
+            assert!((drawn.span() - 720.0).abs() < 0.5, "{drawn:?}");
             columns.push(drawn);
         }
         let moved = columns[1].center() - columns[0].center();
@@ -29466,8 +29575,8 @@ mod bubble_detail_tests {
             "the column follows the middle of the page: moved {moved}"
         );
         // A narrow page keeps the usual margins instead.
-        frames(&mut app, &ctx, egui::vec2(900.0, 900.0));
-        assert!(column(&ctx).span() < 640.0, "{:?}", column(&ctx));
+        frames(&mut app, &ctx, egui::vec2(780.0, 900.0));
+        assert!(column(&ctx).span() < 720.0, "{:?}", column(&ctx));
     }
 
     /// The background history row's title fits on its line in every

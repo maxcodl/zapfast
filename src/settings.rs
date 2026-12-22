@@ -66,7 +66,7 @@ impl ThemeChoice {
 }
 
 /// The typeface the interface is drawn with.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FontChoice {
     /// The platform's own interface font.
@@ -74,15 +74,24 @@ pub enum FontChoice {
     System,
     /// The bundled Inter, the same on every machine.
     Inter,
+    /// The bundled Nunito, and the same drawn heavier.
+    Nunito,
+    NunitoBold,
+    /// A popular typeface installed here, by its name.
+    Installed(String),
+    /// An imported font file, by its name in the fonts folder.
+    File(String),
 }
 
 impl FontChoice {
-    pub const ALL: [FontChoice; 2] = [Self::System, Self::Inter];
-
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> &str {
         match self {
             Self::System => "System",
             Self::Inter => "Inter",
+            Self::Nunito => "Nunito",
+            Self::NunitoBold => "Nunito Bold",
+            Self::Installed(name) => name,
+            Self::File(name) => name.rsplit_once('.').map_or(name, |(stem, _)| stem),
         }
     }
 }
@@ -440,8 +449,13 @@ pub struct Settings {
     pub custom_titlebar: bool,
     /// The faint light along the top of raised surfaces.
     pub edge_lines: bool,
+    /// The filter chips above the chat list.
+    pub chat_filters: bool,
     /// Corner radii, in percent of their default.
     pub corner_roundness: u8,
+    /// The words and emojis people tagged their stickers with, by file. They
+    /// stay here: a sent sticker does not carry them.
+    pub sticker_tags: std::collections::BTreeMap<std::path::PathBuf, String>,
     /// Interface language. `None` follows the operating system's locale.
     pub interface_language: Option<crate::i18n::Locale>,
     /// Filename of the selected local JSON palette.
@@ -578,7 +592,9 @@ impl Default for Settings {
             font: FontChoice::System,
             custom_titlebar: false,
             edge_lines: true,
+            chat_filters: true,
             corner_roundness: 100,
+            sticker_tags: std::collections::BTreeMap::new(),
             interface_language: None,
             custom_theme: None,
             custom_theme_cache: None,

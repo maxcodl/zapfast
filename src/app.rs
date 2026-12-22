@@ -517,6 +517,9 @@ pub struct UnreadRow {
     pub open: bool,
 }
 
+/// What came of a font import: the typeface, or why its file was refused.
+type FontImport = Result<crate::settings::FontChoice, fastframe_fonts::FontError>;
+
 pub struct App {
     pub dirs: AppDirs,
     pub settings: Settings,
@@ -539,6 +542,8 @@ pub struct App {
     pub account_menu: bool,
     pub palette: Palette,
     pub custom_themes: theme::Catalog,
+    /// The font file being picked and copied, off this thread.
+    font_import: Option<std::sync::mpsc::Receiver<FontImport>>,
     applied_dark: Option<bool>,
     /// Reveals a new palette from the middle of the window outwards.
     theme_transition: fastframe_theme::Transition,
@@ -790,6 +795,8 @@ pub struct App {
     pub sticker_shelf: StickerShelf,
     /// Text in the sticker search field.
     pub sticker_search: String,
+    /// The sticker whose tags are being edited, and what is typed for it.
+    pub sticker_tagging: Option<(PathBuf, String)>,
     /// Emojis each listed sticker is tagged with.
     pub sticker_emojis: std::collections::HashMap<PathBuf, Vec<String>>,
     /// Text in the "New pack" field.
@@ -1703,6 +1710,7 @@ impl App {
             account_menu: false,
             palette,
             custom_themes: theme::Catalog::default(),
+            font_import: None,
             applied_dark: None,
             theme_transition: fastframe_theme::Transition::default(),
             reveal_theme_changes: !cfg!(test),
@@ -1821,6 +1829,7 @@ impl App {
             gif_error: None,
             sticker_shelf: StickerShelf::default(),
             sticker_search: String::new(),
+            sticker_tagging: None,
             sticker_emojis: std::collections::HashMap::new(),
             sticker_pack_name: String::new(),
             sticker_pack_created: None,
@@ -2982,7 +2991,9 @@ impl App {
         // Colour emoji in labels, menus, tooltips and text fields; message
         // bodies paint their own over placeholders, which it leaves alone.
         ctx.add_plugin(crate::emoji::plugin());
-        crate::theme::set_font(ctx, self.settings.font);
+        if let Err(error) = crate::theme::set_font(ctx, &self.settings.font, &self.fonts_folder()) {
+            log::warn!("the chosen font cannot be used: {error}");
+        }
         crate::theme::install(ctx);
         // Zoom stays in the settings, so egui must not change it behind the
         // app's back: the shortcuts below go through `Action::ZoomBy`.
@@ -3171,10 +3182,18 @@ impl App {
             .is_some_and(|(chat, _)| self.open_chat.as_deref() == Some(chat.as_str()))
     }
 
+    /// The live status updates by poster, under the names their chats have:
+    /// a saved name before the one the poster chose.
+    pub fn status_groups(&self) -> Vec<crate::ui::updates::Group> {
+        crate::ui::updates::grouped(&self.statuses, |status| {
+            self.display_name_or(&status.sender, status.sender_name.as_deref())
+        })
+    }
+
     /// The run of statuses the viewer shows, oldest first, if any.
     fn shown_run(&self) -> Option<Vec<crate::model::StatusUpdate>> {
         let sender = self.status_viewer.as_ref()?;
-        crate::ui::updates::grouped(&self.statuses)
+        self.status_groups()
             .into_iter()
             .find(|group| &group.sender == sender)
             .map(|group| group.statuses)
@@ -10797,11 +10816,35 @@ impl App {
                 self.apply_theme(ctx);
             }
             Action::SetFont(choice) => {
-                self.settings.font = choice;
-                self.mark_settings_dirty();
-                crate::theme::set_font(ctx, choice);
+                match crate::theme::set_font(ctx, &choice, &self.fonts_folder()) {
+                    Ok(()) => {
+                        self.settings.font = choice;
+                        self.mark_settings_dirty();
+                    }
+                    Err(error) => self.toast_error(error.to_string()),
+                }
                 ctx.request_repaint();
             }
+            // One dialog at a time.
+            Action::ImportFont if self.font_import.is_none() => {
+                let (send, receive) = std::sync::mpsc::channel();
+                self.font_import = Some(receive);
+                let (folder, locale) = (self.fonts_folder(), self.locale);
+                let waker = self.waker.clone();
+                std::thread::spawn(move || {
+                    let picked = rfd::FileDialog::new()
+                        .set_title(crate::i18n::gettext(locale, "Import font…"))
+                        .add_filter("TTF, OTF", &crate::theme::typeface::EXTENSIONS)
+                        .pick_file();
+                    if let Some(path) = picked {
+                        let _ = send.send(crate::theme::typeface::import(&path, &folder));
+                    }
+                    // Closing the dialog ends the import too.
+                    drop(send);
+                    waker.wake();
+                });
+            }
+            Action::ImportFont => {}
             Action::SetCustomTitlebar(custom) => {
                 if self.settings.custom_titlebar != custom {
                     self.settings.custom_titlebar = custom;
@@ -11745,6 +11788,26 @@ impl App {
         }
     }
 
+    /// Where imported font files are kept.
+    pub fn fonts_folder(&self) -> PathBuf {
+        self.dirs.config.join("fonts")
+    }
+
+    /// Draws with an imported font once it is copied, or says why it cannot.
+    fn poll_font_import(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(import) = &self.font_import else {
+            return;
+        };
+        match import.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {}
+            Ok(Ok(choice)) => self.actions.push(Action::SetFont(choice)),
+            Ok(Err(error)) => self.toast_error(error.to_string()),
+        }
+        self.font_import = None;
+    }
+
     /// Processes app state shared by windowed and headless modes.
     pub fn background_frame(&mut self, ctx: &egui::Context) {
         // Events are drained before frame_ui observes focus. Losing focus in
@@ -11772,6 +11835,7 @@ impl App {
         self.actions.extend(crate::macos::drain(self.window_hidden));
         self.handle_control_commands();
         self.poll_custom_themes();
+        self.poll_font_import();
         let wallpaper = self.account().settings.wallpaper_image.clone();
         self.wallpaper_image.sync(wallpaper.as_deref(), &self.waker);
         self.handle_notification_opens();
@@ -29153,6 +29217,42 @@ mod tests {
         assert_eq!(app.display_name("42@lid"), "~Bob");
         app.me = Some("42@lid".into());
         assert_eq!(app.display_name("42@lid"), "You");
+    }
+
+    /// The Updates page names a poster as their chat does: the name saved
+    /// here, else the one they chose, marked as theirs.
+    #[test]
+    fn status_posters_go_by_their_saved_names() {
+        let mut app = app();
+        let post = |sender: &str| crate::model::StatusUpdate {
+            id: sender.into(),
+            sender: sender.into(),
+            sender_name: Some("sunny360".into()),
+            timestamp: crate::util::now(),
+            from_me: false,
+            content: Content::text("Hello"),
+            background: None,
+            viewed: false,
+            download_failed: false,
+        };
+        app.statuses = vec![post("1@s.whatsapp.net"), post("2@s.whatsapp.net")];
+        app.contacts.insert(
+            "1@s.whatsapp.net".into(),
+            Contact {
+                id: "1@s.whatsapp.net".into(),
+                full_name: Some("Ada".into()),
+                first_name: None,
+                push_name: Some("sunny360".into()),
+                saved: true,
+            },
+        );
+        let mut names: Vec<_> = app
+            .status_groups()
+            .into_iter()
+            .map(|group| group.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["Ada", "~sunny360"]);
     }
 
     #[test]

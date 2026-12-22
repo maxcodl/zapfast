@@ -11,6 +11,7 @@ pub enum Stop {
     Send,
     Attach,
     Emoji,
+    Camera,
     /// Staged-file review: the file strip and its controls.
     ReviewFile(usize),
     ReviewRemove(usize),

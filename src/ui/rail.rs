@@ -296,6 +296,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
             .id_salt("navigation-rail")
             .auto_shrink([false, false])
             .min_scrolled_height(0.0)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .vscroll(!fits);
         if fits {
             area = area.vertical_scroll_offset(0.0);

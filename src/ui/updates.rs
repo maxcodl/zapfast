@@ -102,7 +102,8 @@ impl Group {
 /// Groups the statuses still inside their 24 hours by poster: ours first,
 /// then the rest by their newest post, each run oldest first so the viewer
 /// plays them in order.
-pub fn grouped(statuses: &[StatusUpdate]) -> Vec<Group> {
+/// `name` gives the poster's name to show.
+pub fn grouped(statuses: &[StatusUpdate], name: impl Fn(&StatusUpdate) -> String) -> Vec<Group> {
     let now = crate::util::now();
     let mut groups: Vec<Group> = Vec::new();
     for status in statuses.iter().filter(|status| status.is_live(now)) {
@@ -113,7 +114,7 @@ pub fn grouped(statuses: &[StatusUpdate]) -> Vec<Group> {
             Some(group) => group.statuses.push(status.clone()),
             None => groups.push(Group {
                 sender: status.sender.clone(),
-                name: status.display_name(),
+                name: name(status),
                 statuses: vec![status.clone()],
             }),
         }
@@ -139,7 +140,7 @@ pub fn row_id(sender: &str) -> egui::Id {
 pub fn list(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     schedule_expiry(ui.ctx(), &app.statuses);
-    let groups = grouped(&app.statuses);
+    let groups = app.status_groups();
     let mut actions = Vec::new();
     // The rows start right under the header, as the chat header's line.
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -278,7 +279,10 @@ fn row(app: &mut App, ui: &mut egui::Ui, group: &Group, actions: &mut Vec<Action
         .layout_no_wrap(stamp, theme::regular(layout::STAMP_SIZE), stamp_color);
     let name_top = rect.top() + layout::NAME_TOP;
     ui.painter().galley(
-        pos2(right - stamp.size().x, name_top + 1.0),
+        pos2(
+            right - stamp.size().x,
+            name_top + super::chats::row_layout::stamp_drop(ui),
+        ),
         stamp.clone(),
         stamp_color,
     );
@@ -457,7 +461,7 @@ pub(crate) fn card_rect_id() -> egui::Id {
 fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
     let palette = app.palette;
     let locale = app.locale;
-    let groups = grouped(&app.statuses);
+    let groups = app.status_groups();
     let Some(group) = groups
         .into_iter()
         .find(|group| group.sender == sender && !group.statuses.is_empty())
@@ -1155,7 +1159,7 @@ mod tests {
             status("a-old", "ada@s.whatsapp.net", now - 200, true),
             status("b", "bob@s.whatsapp.net", now - 50, false),
         ];
-        let groups = grouped(&statuses);
+        let groups = grouped(&statuses, StatusUpdate::display_name);
         assert_eq!(
             groups
                 .iter()
@@ -1191,7 +1195,7 @@ mod tests {
                 false,
             ),
         ];
-        let groups = grouped(&statuses);
+        let groups = grouped(&statuses, StatusUpdate::display_name);
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].statuses[0].id, "fresh");
     }
