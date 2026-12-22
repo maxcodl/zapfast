@@ -3432,6 +3432,41 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     multiple: false,
                 };
             }
+            // Scheduled messages (beta): the schedule dialog with a message
+            // for tomorrow morning, and the open chat's list of reminders.
+            "schedule" | "scheduled" => {
+                app.settings.scheduled_messages = true;
+                let chat = app
+                    .open_chat
+                    .clone()
+                    .unwrap_or_else(|| SAMPLES[0].id.into());
+                let now = crate::util::now();
+                let tomorrow = (now / 86_400 + 1) * 86_400 + 9 * 3600;
+                app.scheduled = vec![
+                    crate::scheduled::Scheduled {
+                        id: 1,
+                        chat: chat.clone(),
+                        text: "Happy birthday! 🎂 Have a wonderful day.".into(),
+                        due_at: tomorrow,
+                    },
+                    crate::scheduled::Scheduled {
+                        id: 2,
+                        chat: chat.clone(),
+                        text: "Don’t forget the slides for Monday".into(),
+                        due_at: tomorrow + 3 * 86_400,
+                    },
+                ];
+                if part == "schedule" {
+                    app.schedule_draft = crate::scheduled::Draft::new(
+                        "See you at the station at 8 🚉".into(),
+                        now,
+                        &crate::util::zone(),
+                    );
+                    app.dialog = Some(Dialog::ScheduleMessage(chat));
+                } else {
+                    app.dialog = Some(Dialog::ScheduledMessages(chat));
+                }
+            }
             // The location dialog, with a spot pasted in.
             "location" => {
                 app.dialog = app.open_chat.clone().map(Dialog::SendLocation);
@@ -3930,6 +3965,25 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             // One pinned message: its line under the chat header and its mark
             // on the bubble.
             "pinned" => pin_sample(app),
+            "document" | "document-word" | "document-sheet" => {
+                let (name, bytes) = match part {
+                    "document" => ("Notes on the Engine.pdf", crate::pdf::demo_document()),
+                    "document-word" => ("Meeting notes.docx", crate::office::demo_word()),
+                    _ => ("Budget.xlsx", crate::office::demo_workbook()),
+                };
+                let folder = app.dirs.media_cache_dir();
+                let path = folder.join(name);
+                let written =
+                    std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&path, bytes));
+                if let (Ok(()), Some(chat)) = (written, app.open_chat.clone()) {
+                    app.actions.push(crate::model::Action::ViewDocument {
+                        path,
+                        title: name.into(),
+                        chat,
+                        message: "document".into(),
+                    });
+                }
+            }
             "pins" => {
                 pin_sample(app);
                 app.dialog = app.open_chat.clone().map(Dialog::Pins);
@@ -10787,6 +10841,9 @@ mod tests {
             "settings,omarchy-light",
             "poll",
             "poll-create",
+            "schedule",
+            "schedule,light",
+            "scheduled",
             "theme=Catppuccin.json",
             "theme=Catppuccin Latte.json",
             "theme=Nord.json",
@@ -10980,6 +11037,9 @@ mod tests {
             "updates-rtl",
             "pinned",
             "pins",
+            "document",
+            "document-word",
+            "document-sheet",
         ] {
             let mut app = self::app();
             apply_flags(&mut app, Some(page));
@@ -27270,8 +27330,8 @@ mod tests {
             (id, ctx.read_response(id).unwrap().rect.center())
         };
         // Row 0 sends files, row 1 takes a photo, row 2 documents, row 3
-        // sends a location, row 4 creates a poll.
-        for row in [0.0, 1.0, 2.0, 3.0, 4.0] {
+        // sends a location, row 4 creates a poll, row 5 schedules a message.
+        for row in [0.0, 1.0, 2.0, 3.0, 4.0, 5.0] {
             let mut app = app();
             app.settings.show_shortcut_hints = false;
             let chat = app.open_chat.clone().unwrap();
@@ -27291,7 +27351,7 @@ mod tests {
             );
             let item = egui::pos2(
                 menu.center().x,
-                menu.top() + menu.height() * (1.0 + 2.0 * row) / 10.0,
+                menu.top() + menu.height() * (1.0 + 2.0 * row) / 12.0,
             );
             click(&mut app, &ctx, item);
             assert!(
@@ -27319,9 +27379,15 @@ mod tests {
             } else if row == 3.0 {
                 assert_eq!(picked, None);
                 assert_eq!(app.dialog, Some(crate::model::Dialog::SendLocation(chat)));
-            } else {
+            } else if row == 4.0 {
                 assert_eq!(picked, None);
                 assert_eq!(app.dialog, Some(crate::model::Dialog::CreatePoll(chat)));
+            } else {
+                assert_eq!(picked, None);
+                assert_eq!(
+                    app.dialog,
+                    Some(crate::model::Dialog::ScheduleMessage(chat))
+                );
             }
         }
     }
@@ -27490,6 +27556,7 @@ mod tests {
                 Stop::Archived,
                 Stop::Locked,
                 Stop::Settings,
+                Stop::AllMedia,
                 Stop::Profile,
                 Stop::NewChat,
                 Stop::Sidebar,
@@ -27614,6 +27681,7 @@ mod tests {
                         Stop::Archived,
                         Stop::Locked,
                         Stop::Settings,
+                        Stop::AllMedia,
                         Stop::Profile,
                         Stop::Sidebar
                     ]
@@ -27648,6 +27716,8 @@ mod tests {
         for page in [
             "locked-setup",
             "poll-create",
+            "schedule",
+            "scheduled",
             "new-chat",
             "new-group",
             "new-group-name",
@@ -31036,6 +31106,7 @@ mod rail_tests {
                         Stop::Archived,
                         Stop::Locked,
                         Stop::Settings,
+                        Stop::AllMedia,
                         Stop::Profile,
                     ];
                     if page == "rail" {

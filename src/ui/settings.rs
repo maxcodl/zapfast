@@ -558,6 +558,14 @@ fn sections(app: &App) -> Vec<Section> {
             }
         },
     );
+    chats.toggle(
+        translated(locale, "Scheduled messages"),
+        translated(
+            locale,
+            "Pick a time for a message from the composer's + menu. At that time it comes back in the text box with a reminder, and you press Send.",
+        ),
+        |settings| &mut settings.scheduled_messages,
+    );
     chats.row(
         translated(locale, "Keep deleted messages"),
         translated(

@@ -2766,6 +2766,8 @@ pub enum Dialog {
     AllMedia,
     /// Every pinned message of a chat.
     Pins(ChatId),
+    /// A document from a chat, read in the app.
+    Document,
     About,
     ConfirmUnlink,
     ConfirmRemoveAccount(AccountId),
@@ -2825,6 +2827,11 @@ pub enum Dialog {
         messages: Vec<String>,
     },
     CreatePoll(ChatId),
+    /// Scheduled messages (beta): picks the text and time of a new or
+    /// changed reminder for a chat. The draft is `Account::schedule_draft`.
+    ScheduleMessage(ChatId),
+    /// Scheduled messages (beta): the chat's reminders, to change or cancel.
+    ScheduledMessages(ChatId),
     /// Picks the spot to send, from coordinates or a map link.
     SendLocation(ChatId),
     PollResults {
@@ -3161,6 +3168,17 @@ pub enum Action {
         chat: ChatId,
         draft: PollDraft,
     },
+    /// Opens the schedule dialog for the chat's composer text (beta).
+    ComposeScheduled(ChatId),
+    /// Opens the schedule dialog on an existing reminder (beta).
+    EditScheduled(i64),
+    /// Stores the schedule dialog's reminder: a new one, or the one it edits.
+    SaveScheduled {
+        chat: ChatId,
+        draft: crate::scheduled::Draft,
+    },
+    /// Cancels a reminder (beta).
+    CancelScheduled(i64),
     RefreshPoll {
         chat: ChatId,
         message: String,
@@ -3795,6 +3813,15 @@ pub enum Action {
     /// Keeps archived chats archived when a new message comes, or not.
     SetKeepChatsArchived(bool),
     SetKeepDeleted(bool),
+    /// Reads a downloaded document in the app, or opens it in its own app
+    /// when it is not one ZapFast reads.
+    ViewDocument {
+        path: PathBuf,
+        /// The name it was sent with.
+        title: String,
+        chat: ChatId,
+        message: String,
+    },
     /// Saves the proxy setting and reconnects. Empty follows the environment.
     SetProxy(String),
     /// Picks the microphone, speaker or camera every recording, sound and call uses; `None` is

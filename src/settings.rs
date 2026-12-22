@@ -541,6 +541,10 @@ pub struct Settings {
     pub proxy: String,
     /// Ask GitHub once a day whether a newer release exists.
     pub check_for_updates: bool,
+    /// Write a message now and have it put back in the composer, with a
+    /// reminder, at a time picked (`crate::scheduled`). Nothing is sent
+    /// without the person pressing Send.
+    pub scheduled_messages: bool,
     /// Download verified updates in the background; restarting remains explicit.
     pub download_updates_automatically: bool,
     /// Voice and audio playback speed multiplier.
@@ -748,6 +752,7 @@ impl Default for Settings {
             proxy: String::new(),
             check_for_updates: true,
             download_updates_automatically: false,
+            scheduled_messages: true,
             save_contacts_to_phone: true,
             voice_speed: 1.0,
             pause_other_media: true,

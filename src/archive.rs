@@ -31,6 +31,7 @@ mod receipts;
 mod reconcile;
 #[cfg(test)]
 mod reconcile_tests;
+mod scheduled;
 mod stars;
 mod stickers;
 pub use polls::PollVote;
@@ -709,6 +710,7 @@ impl Archive {
         connection.execute_batch(labels::SCHEMA)?;
         connection.execute_batch(polls::SCHEMA)?;
         connection.execute_batch(drafts::SCHEMA)?;
+        connection.execute_batch(scheduled::SCHEMA)?;
         connection.execute_batch(stickers::SCHEMA)?;
         connection.execute_batch(favorites::SCHEMA)?;
         connection.execute_batch(stars::SCHEMA)?;
@@ -1762,6 +1764,12 @@ impl Archive {
              WHERE excluded.updated_at > drafts.updated_at",
             params![lid_chat, phone_chat],
         )?;
+        // Scheduled messages keep their id and time; only the chat they
+        // come due in follows the phone number.
+        transaction.execute(
+            "UPDATE scheduled_messages SET chat = ?2 WHERE chat = ?1",
+            params![lid_chat, phone_chat],
+        )?;
         let changed = self.connection.execute(
             "INSERT INTO chats (id, name, kind, pinned, pinned_at, pin_updated_at,
                 muted_until, mute_updated_at, locked, lock_updated_at, archived, archive_updated_at)
@@ -2754,6 +2762,7 @@ impl Archive {
             "poll_history",
             "local_chat_labels",
             "drafts",
+            "scheduled_messages",
             "stars",
         ] {
             self.connection.execute(
@@ -3683,7 +3692,7 @@ impl Archive {
     /// Clears all archived data during unlinking.
     pub fn clear(&self) -> Result<()> {
         self.connection.execute_batch(
-            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
+            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM scheduled_messages; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
         )
     }
 }
@@ -5633,7 +5642,8 @@ pub(crate) mod tests {
                      VALUES ('{chat}', 'p1', '{chat}', '{chat}', 'u1', 150, 0);
                  INSERT INTO group_receipts (chat, id, recipient) VALUES ('{chat}', 'm1', '{chat}');
                  INSERT INTO local_chat_labels (chat, label) VALUES ('{chat}', 'label-1');
-                 INSERT INTO drafts (chat, text, updated_at) VALUES ('{chat}', 'unsent', 150);"
+                 INSERT INTO drafts (chat, text, updated_at) VALUES ('{chat}', 'unsent', 150);
+                 INSERT INTO scheduled_messages (chat, text, due_at) VALUES ('{chat}', 'later', 900);"
             ))
             .expect("poll and receipt rows");
         for table in CHAT_TABLES {
@@ -5747,7 +5757,7 @@ pub(crate) mod tests {
     }
 
     /// Every table keyed by chat besides `chats` itself.
-    const CHAT_TABLES: [&str; 8] = [
+    const CHAT_TABLES: [&str; 9] = [
         "messages",
         "motion_clips",
         "group_receipts",
@@ -5756,6 +5766,7 @@ pub(crate) mod tests {
         "poll_votes",
         "local_chat_labels",
         "drafts",
+        "scheduled_messages",
     ];
 
     fn rows(archive: &Archive, table: &str, chat: &str) -> i64 {

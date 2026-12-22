@@ -636,6 +636,8 @@ pub struct App {
     pub info_media_failed: bool,
     /// The window listing every chat's media.
     pub all_media: crate::ui::all_media::State,
+    /// The document read in the app.
+    pub document: crate::ui::document::State,
     /// The shown group's members in display order, sorted once per change
     /// rather than every frame.
     pub(crate) info_members: Option<(ChatId, Vec<(String, String)>)>,
@@ -1618,6 +1620,7 @@ impl App {
                 .backend
                 .send(Command::SetKeepDeleted(app.settings.keep_deleted));
         }
+        app.send_scheduled_setting();
         let login_waker = waker.clone();
         app.login_item.read(move || login_waker.wake());
         let _ = app.roster.save_to(&app.files, &app.dirs.accounts_file());
@@ -1755,6 +1758,7 @@ impl App {
             info_media_request: 0,
             info_media_failed: false,
             all_media: Default::default(),
+            document: Default::default(),
             info_members: None,
             info_member_search: String::new(),
             info_expanded: InfoExpanded::default(),
@@ -2301,6 +2305,9 @@ impl App {
         account
             .backend
             .send(Command::SetKeepDeleted(self.settings.keep_deleted));
+        account.backend.send(Command::SetScheduledMessages(
+            self.settings.scheduled_messages,
+        ));
         self.account_before_adding = Some(self.account().id.clone());
         self.park_composer();
         self.clear_account_ui();
@@ -2771,10 +2778,9 @@ impl App {
             }
             self.switch_account(&target.account);
             match target.message {
-                Some(message) => self.actions.push(Action::OpenMessage {
-                    chat: target.chat,
-                    message,
-                }),
+                Some(message) => self
+                    .actions
+                    .push(scheduled::notification_open(target.chat, message)),
                 // A call's notification brings the window up, where the call
                 // is waiting.
                 None => self.actions.push(Action::ReturnToCall),
@@ -3153,6 +3159,8 @@ impl App {
             &self.dialog,
             Some(
                 Dialog::CreatePoll(chat)
+                    | Dialog::ScheduleMessage(chat)
+                    | Dialog::ScheduledMessages(chat)
                     | Dialog::SendLocation(chat)
                     | Dialog::ConfirmDeleteChat(chat)
                     | Dialog::ConfirmClearChat(chat)
@@ -4454,6 +4462,8 @@ impl App {
                     self.status_index = position;
                 }
             }
+            Event::Scheduled(list) => self.scheduled_list(list),
+            Event::ScheduledDue { message, late } => self.scheduled_due(message, late),
             Event::StatusPosted { attempt } => {
                 if let Some((posting, draft)) = &self.status_posting
                     && *posting == attempt
@@ -6796,6 +6806,20 @@ impl App {
         }
     }
 
+    /// The name a listed document was sent with, or nothing.
+    fn shared_file_name(&self, chat: &str, id: &str) -> String {
+        [&self.info_media, &self.all_media.listing]
+            .into_iter()
+            .flatten()
+            .flat_map(|listing| &listing.docs)
+            .find(|row| row.chat == chat && row.id == id)
+            .and_then(|row| match &row.content {
+                Content::Document { file_name, .. } => Some(file_name.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
     /// Drops a message from the viewer's album and from its download
     /// state, for a message deleted while the viewer is open.
     fn forget_viewer_item(&mut self, chat: &str, id: &str) {
@@ -8331,6 +8355,9 @@ impl App {
         let Some(action) = self.apply_call_action(action, ctx) else {
             return;
         };
+        let Some(action) = self.apply_scheduled(action) else {
+            return;
+        };
         let reply_send = match &action {
             Action::SendText { chat, quoting, .. } | Action::SendLocation { chat, quoting, .. } => {
                 Some((chat.as_str(), quoting.as_ref()))
@@ -8763,6 +8790,11 @@ impl App {
                     });
                 }
             }
+            // Taken by `apply_scheduled` before this match.
+            Action::ComposeScheduled(_)
+            | Action::EditScheduled(_)
+            | Action::SaveScheduled { .. }
+            | Action::CancelScheduled(_) => {}
             Action::CreatePoll { chat, draft } => {
                 if !self.poll_creating {
                     match draft.validated() {
@@ -8948,7 +8980,12 @@ impl App {
                     .as_ref()
                     .filter(|path| !crate::image_preview::can_view(path))
                 {
-                    self.actions.push(Action::OpenFile(path.clone()));
+                    self.actions.push(Action::ViewDocument {
+                        path: path.clone(),
+                        title: self.shared_file_name(&chat, &message),
+                        chat,
+                        message,
+                    });
                     return;
                 }
                 if path.is_none() {
@@ -9155,6 +9192,18 @@ impl App {
             Action::OpenFile(path) => self.open_in_another_app(path, |path| {
                 open::that_detached(path).map_err(|error| error.to_string())
             }),
+            Action::ViewDocument {
+                path,
+                title,
+                chat,
+                message,
+            } => match crate::ui::document::State::open(path.clone(), title, chat, message, ctx) {
+                Some(document) => {
+                    self.document = document;
+                    self.dialog = Some(Dialog::Document);
+                }
+                None => self.actions.push(Action::OpenFile(path)),
+            },
             Action::OpenLog(path) => self.backend.send(Command::OpenLog(path)),
             Action::ExportChat {
                 chat,
@@ -11098,6 +11147,7 @@ impl App {
                 // At once, without the reveal a change of colours gets.
                 self.palette.shape = self.chosen_shape();
                 self.mark_settings_dirty();
+                self.send_scheduled_setting();
             }
             Action::SetAccountPrivacy { kind, choice } => {
                 // The value lives on the phone: nothing is written without a
@@ -11982,6 +12032,7 @@ impl App {
         self.end_pending_follow(ctx);
         self.handle_events();
         self.forget_vanished_pictures(Instant::now());
+        self.release_held_reminders();
         for uri in std::mem::take(&mut self.stale_images) {
             crate::image_cache::forget(ctx, &uri);
         }
@@ -12153,10 +12204,8 @@ impl App {
                 // A call's notification has no message: switching to its
                 // account is all it asked for.
                 if let Some(message) = target.message {
-                    self.actions.push(Action::OpenMessage {
-                        chat: target.chat,
-                        message,
-                    });
+                    self.actions
+                        .push(scheduled::notification_open(target.chat, message));
                 }
             }
             Deferred::Chat(request) => {
@@ -14201,6 +14250,7 @@ fn notification_eligible(chat: &Chat, now: i64, message_at: i64) -> bool {
 
 mod calls;
 pub use calls::CallPerson;
+mod scheduled;
 
 /// The composer characters in `start..end`, if the range is a real one.
 fn composer_char_range(text: &str, start: usize, end: usize) -> Option<String> {
@@ -14563,7 +14613,7 @@ mod tests {
         assert_eq!(app.announcer.spoken(), ["", ""]);
     }
 
-    fn app() -> App {
+    pub(super) fn app() -> App {
         let root = std::env::temp_dir().join(format!("zapfast-app-{}", std::process::id()));
         App::headless(AppDirs::under(&root), Settings::default()).0
     }

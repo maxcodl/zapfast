@@ -193,6 +193,14 @@ name or description, in the interface language or in English.
   Requests that cannot be sent still back off the whole account. Pages fetched
   this way go into the archive without moving the view. A chat the phone says
   has nothing older is not asked again.
+- **Scheduled messages**: on by default. Adds **Schedule message** to the text
+  box's **+** menu. Pick a day and a time and the text waits in the encrypted
+  archive. At that time ZapFast puts it back in the chat's text box, after
+  anything already typed there, and shows a notification. **ZapFast never sends
+  it for you**: you read it and press Send. If ZapFast is closed at that time,
+  the reminder comes once it is open again and says when it was due.
+  **Scheduled (N)** in the same menu lists a chat's reminders, to edit or
+  cancel. Turned off, reminders stay stored and none comes due.
 - **Keep deleted messages**: off by default. When on, a message someone else
   deletes for everyone stays readable here with **deleted** beside its time,
   and its downloaded file stays too. This happens on your computer only:

@@ -393,6 +393,12 @@ downloaded files to a folder without replacing existing files. Open an item to v
 right-click it to reply to, react to, forward or delete that item alone. A
 download that fails marks only its own item; click it to retry.
 
+Click a downloaded PDF, Word (`.docx`), Excel (`.xlsx`) or PowerPoint (`.pptx`)
+file to read it inside ZapFast; other files open in their own app. PDFs can be
+searched and zoomed (Ctrl with the wheel). Office files show their text, lists,
+tables, pictures and sheets, not their exact page layout: the button at the top
+right opens any of them in another app. Everything is read on your computer.
+
 A document shows its name on up to two lines, so files whose long names start
 alike can be told apart. A name longer than that is cut at the end of the
 second line; point at the document to see it whole.

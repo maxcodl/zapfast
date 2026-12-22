@@ -13,6 +13,7 @@ pub(crate) fn modal_id() -> egui::Id {
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
     super::all_media::release(app, ctx);
+    super::document::release(app);
     let Some(dialog) = app.dialog.clone() else {
         return;
     };
@@ -23,7 +24,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .corner_radius(CornerRadius::same(theme::RADIUS + 4))
         .inner_margin(Margin::same(match dialog {
             // Its tiles reach the window's edge.
-            Dialog::AllMedia => 0,
+            Dialog::AllMedia | Dialog::Document => 0,
             Dialog::Forward { .. } => 12,
             _ => 22,
         }))
@@ -35,6 +36,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             ui.set_width(match dialog {
                 Dialog::Shortcuts => shortcuts_width(ui.ctx().content_rect().width()),
                 Dialog::AllMedia => super::all_media::size(ui.ctx()).x,
+                Dialog::Document => super::document::size(ui.ctx()).x,
                 Dialog::About => 380.0,
                 Dialog::ConfirmUnlink => 380.0,
                 Dialog::ConfirmRemoveAccount(_) => 380.0,
@@ -72,6 +74,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         .min((width - 48.0).max(1.0))
                 }
                 Dialog::CreatePoll(_) => 420.0,
+                Dialog::ScheduleMessage(_) | Dialog::ScheduledMessages(_) => 420.0,
                 Dialog::SendLocation(_) => 420.0,
                 Dialog::PollResults { .. }
                 | Dialog::Pins(_)
@@ -88,6 +91,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             ui.spacing_mut().item_spacing.y = 8.0;
             match dialog {
                 Dialog::CreatePoll(chat) => super::polls::create(app, ui, &chat),
+                Dialog::ScheduleMessage(chat) => super::scheduled::compose(app, ui, &chat),
+                Dialog::ScheduledMessages(chat) => super::scheduled::list(app, ui, &chat),
                 Dialog::SendLocation(chat) => super::locations::send(app, ui, &chat),
                 Dialog::PollResults { chat, message } => {
                     super::polls::results(app, ui, &chat, &message)
@@ -100,6 +105,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::Labels => super::labels::manager(app, ui, &palette),
                 Dialog::Shortcuts => shortcuts(app, ui),
                 Dialog::AllMedia => super::all_media::show(app, ui),
+                Dialog::Document => super::document::show(app, ui),
                 Dialog::Pins(chat) => super::pins::show(app, ui, &chat),
                 Dialog::About => about(app, ui),
                 Dialog::ConfirmUnlink => confirm_unlink(app, ui),

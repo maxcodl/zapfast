@@ -2622,6 +2622,8 @@ fn composer_tools_menu(app: &mut App, chat: &Chat, clip: &egui::Response) {
                     app.actions
                         .push(Action::ShowDialog(Dialog::CreatePoll(chat.id.clone())));
                 }
+                // Scheduled messages (beta): nothing unless turned on.
+                super::scheduled::menu_items(app, ui, &chat.id);
             });
     }
     if draw_open != app.composer_tools_open {
@@ -12713,6 +12715,8 @@ fn attachment(
     actions: &mut Vec<Action>,
 ) {
     let palette = view.palette;
+    let reads = matches!(message.content, Content::Document { .. })
+        && super::document::readable(title, &media.mime);
     // Include margins in the settled row width.
     let card = (width - 20.0).max(0.0);
     // The name takes a second line before it is cut, so files whose long
@@ -12747,7 +12751,8 @@ fn attachment(
             };
             let action = |ui: &mut egui::Ui| match (&media.path, &media.state) {
                 (Some(_), _) => {
-                    theme::icon(ui, Icon::ExternalLink, 18.0, palette.secondary);
+                    let icon = if reads { Icon::Eye } else { Icon::ExternalLink };
+                    theme::icon(ui, icon, 18.0, palette.secondary);
                 }
                 (None, MediaState::Downloading) => {
                     theme::progress(ui, 18.0, download_fraction(view, message), palette.accent);
@@ -12816,6 +12821,12 @@ fn attachment(
     };
     if response.clicked() && !auto {
         match &media.path {
+            Some(path) if reads => actions.push(Action::ViewDocument {
+                path: path.clone(),
+                title: title.to_owned(),
+                chat: view.chat.id.clone(),
+                message: message.id.clone(),
+            }),
             Some(path) => actions.push(Action::OpenFile(path.clone())),
             None if !matches!(media.state, MediaState::Downloading) => {
                 actions.push(Action::Download {
