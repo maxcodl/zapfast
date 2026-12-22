@@ -385,12 +385,17 @@ fn turn_pages(app: &App, ctx: &egui::Context, narrow: bool) -> bool {
     turning
 }
 
+/// Whether a page is still coming in, for tests.
+#[cfg(test)]
+pub(crate) fn turning(ctx: &egui::Context) -> bool {
+    [Pane::List, Pane::Main].into_iter().any(|pane| {
+        ctx.data(|data| data.get_temp::<Turn>(pane.id()))
+            .is_some_and(|turn| turn.left > 0.0)
+    })
+}
+
 /// Draws a pane's page where its turn has brought it.
-pub(crate) fn turned<R>(
-    ui: &mut egui::Ui,
-    pane: Pane,
-    add: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
+pub(crate) fn turned<R>(ui: &mut egui::Ui, pane: Pane, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let (from, left) = ui
         .ctx()
         .data(|data| data.get_temp::<Turn>(pane.id()))
@@ -840,6 +845,8 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
             let font = theme::medium(13.5);
             // Size to the message up to a readable maximum.
             let longest = (ctx.content_rect().width() - 150.0).clamp(80.0, 360.0);
+            // What the buttons take beside the message.
+            let undo_width = theme::soft_button_width(ui, &undo_label, false) + 12.0;
             let widths: Vec<f32> = app
                 .toasts
                 .iter()
@@ -859,8 +866,6 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                         }
                 })
                 .collect();
-            // What the buttons take beside the message.
-            let undo_width = theme::soft_button_width(ui, &undo_label, false) + 12.0;
             let widest = widths.iter().copied().fold(0.0, f32::max);
             for (index, toast) in app.toasts.iter().enumerate() {
                 let error = toast.kind == ToastKind::Error;
@@ -881,118 +886,122 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                 };
                 ui.set_opacity(alpha);
                 // One that can be undone slides in from below as it fades in.
-                let below = if toast.undo.is_some()
-                    && !fastframe_ui::motion::reduced_motion(ui)
-                {
+                let below = if toast.undo.is_some() && !fastframe_ui::motion::reduced_motion(ui) {
                     let age = toast.created.elapsed().as_secs_f32();
                     12.0 * (1.0 - age / 0.15).clamp(0.0, 1.0)
                 } else {
                     0.0
                 };
                 // The stack is anchored right, so each toast ends there.
-                crate::motion::drifting(ui, below, 1.0, |ui| ui.horizontal_top(|ui| {
-                    ui.add_space(widest - widths[index]);
-                    Frame::new()
-                        .fill(palette.overlay)
-                        .stroke(Stroke::new(1.0, palette.outline))
-                        .corner_radius(CornerRadius::same(theme::RADIUS))
-                        .inner_margin(Margin::symmetric(14, 10))
-                        .shadow(palette.float_shadow())
-                        .show(ui, |ui| {
-                            let buttons = if error {
-                                2.0 * 26.0 + 12.0
-                            } else if toast.undo.is_some() {
-                                undo_width
-                            } else {
-                                0.0
-                            };
-                            let text = widgets::line(
-                                ui,
-                                &toast.message,
-                                font.clone(),
-                                palette.text,
-                                widths[index] - 26.0 - buttons + 1.0,
-                                usize::MAX,
-                            );
-                            ui.set_width(widths[index]);
-                            ui.horizontal(|ui| {
-                                ui.set_min_height(text.size().y.max(26.0));
-                                let (icon, color) = if error {
-                                    (Icon::CircleAlert, palette.danger)
+                crate::motion::drifting(ui, below, 1.0, |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(widest - widths[index]);
+                        Frame::new()
+                            .fill(palette.overlay)
+                            .stroke(Stroke::new(1.0, palette.outline))
+                            .corner_radius(CornerRadius::same(theme::RADIUS))
+                            .inner_margin(Margin::symmetric(14, 10))
+                            .shadow(palette.float_shadow())
+                            .show(ui, |ui| {
+                                let buttons = if error {
+                                    2.0 * 26.0 + 12.0
+                                } else if toast.undo.is_some() {
+                                    undo_width
                                 } else {
-                                    (Icon::CircleCheck, palette.accent)
+                                    0.0
                                 };
-                                theme::icon(ui, icon, 16.0, color);
-                                // Keep the text clear of the buttons beside it.
-                                let (rect, _) =
-                                    ui.allocate_exact_size(text.size(), egui::Sense::hover());
-                                text.paint(ui, rect.min, palette.text);
-                                ui.ctx().data_mut(|data| {
-                                    data.insert_temp(toast_close_id(index).with("text"), rect);
+                                let text = widgets::line(
+                                    ui,
+                                    &toast.message,
+                                    font.clone(),
+                                    palette.text,
+                                    widths[index] - 26.0 - buttons + 1.0,
+                                    usize::MAX,
+                                );
+                                ui.set_width(widths[index]);
+                                ui.horizontal(|ui| {
+                                    ui.set_min_height(text.size().y.max(26.0));
+                                    let (icon, color) = if error {
+                                        (Icon::CircleAlert, palette.danger)
+                                    } else {
+                                        (Icon::CircleCheck, palette.accent)
+                                    };
+                                    theme::icon(ui, icon, 16.0, color);
+                                    // Keep the text clear of the buttons beside it.
+                                    let (rect, _) =
+                                        ui.allocate_exact_size(text.size(), egui::Sense::hover());
+                                    text.paint(ui, rect.min, palette.text);
+                                    ui.ctx().data_mut(|data| {
+                                        data.insert_temp(toast_close_id(index).with("text"), rect);
+                                    });
+                                    if let Some(undo) = &toast.undo {
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                let button = theme::soft_button(
+                                                    ui,
+                                                    &palette,
+                                                    None,
+                                                    &undo_label,
+                                                    false,
+                                                );
+                                                // Store the rect for interaction tests.
+                                                ui.ctx().data_mut(|data| {
+                                                    data.insert_temp(toast_undo_id(), button.rect)
+                                                });
+                                                if button.clicked() {
+                                                    actions.push(undo.clone());
+                                                    actions.push(Action::DismissToast(index));
+                                                }
+                                            },
+                                        );
+                                    }
+                                    if error {
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                let close = theme::icon_button(
+                                                    ui,
+                                                    Icon::X,
+                                                    14.0,
+                                                    palette.secondary,
+                                                    palette.text,
+                                                    &crate::i18n::gettext(app.locale, "Dismiss"),
+                                                );
+                                                // Store the rect for interaction tests.
+                                                ui.ctx().data_mut(|data| {
+                                                    data.insert_temp(
+                                                        toast_close_id(index),
+                                                        close.rect,
+                                                    )
+                                                });
+                                                if close.clicked() {
+                                                    actions.push(Action::DismissToast(index));
+                                                }
+                                                if theme::icon_button(
+                                                    ui,
+                                                    Icon::Copy,
+                                                    14.0,
+                                                    palette.secondary,
+                                                    palette.text,
+                                                    &crate::i18n::gettext(
+                                                        app.locale,
+                                                        "Copy this message",
+                                                    ),
+                                                )
+                                                .clicked()
+                                                {
+                                                    actions.push(Action::CopyText(
+                                                        toast.message.clone(),
+                                                    ));
+                                                }
+                                            },
+                                        );
+                                    }
                                 });
-                                if let Some(undo) = &toast.undo {
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            let button = theme::soft_button(
-                                                ui,
-                                                &palette,
-                                                None,
-                                                &undo_label,
-                                                false,
-                                            );
-                                            // Store the rect for interaction tests.
-                                            ui.ctx().data_mut(|data| {
-                                                data.insert_temp(toast_undo_id(), button.rect)
-                                            });
-                                            if button.clicked() {
-                                                actions.push(undo.clone());
-                                                actions.push(Action::DismissToast(index));
-                                            }
-                                        },
-                                    );
-                                }
-                                if error {
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            let close = theme::icon_button(
-                                                ui,
-                                                Icon::X,
-                                                14.0,
-                                                palette.secondary,
-                                                palette.text,
-                                                &crate::i18n::gettext(app.locale, "Dismiss"),
-                                            );
-                                            // Store the rect for interaction tests.
-                                            ui.ctx().data_mut(|data| {
-                                                data.insert_temp(toast_close_id(index), close.rect)
-                                            });
-                                            if close.clicked() {
-                                                actions.push(Action::DismissToast(index));
-                                            }
-                                            if theme::icon_button(
-                                                ui,
-                                                Icon::Copy,
-                                                14.0,
-                                                palette.secondary,
-                                                palette.text,
-                                                &crate::i18n::gettext(
-                                                    app.locale,
-                                                    "Copy this message",
-                                                ),
-                                            )
-                                            .clicked()
-                                            {
-                                                actions
-                                                    .push(Action::CopyText(toast.message.clone()));
-                                            }
-                                        },
-                                    );
-                                }
                             });
-                        });
-                }));
+                    })
+                });
             }
         });
     app.actions.extend(actions);

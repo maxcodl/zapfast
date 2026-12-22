@@ -20945,6 +20945,70 @@ mod tests {
     }
 
     #[test]
+    fn archiving_offers_undo_only_once_whatsapp_confirmed() {
+        let mut app = app();
+        let (backend, _commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let id = "15550002222@s.whatsapp.net".to_owned();
+        let mut chat = Chat::new(id.clone(), "Fixture".into());
+        app.chats.push(chat.clone());
+        let ctx = egui::Context::default();
+        let undo = |app: &App| app.toasts.iter().find_map(|toast| toast.undo.clone());
+
+        app.apply(Action::SetArchived(id.clone(), true), &ctx);
+        assert_eq!(undo(&app), None, "nothing is done yet");
+        events
+            .send(Event::ArchiveFailed {
+                archived: true,
+                failure: crate::backend::ArchiveFailure::Sync,
+            })
+            .unwrap();
+        app.handle_events();
+        assert_eq!(undo(&app), None, "a failure offers nothing");
+
+        // Archived on the phone: not something to undo here.
+        chat.archived = true;
+        events
+            .send(Event::ChatUpdated(Box::new(chat.clone())))
+            .unwrap();
+        app.handle_events();
+        assert_eq!(undo(&app), None);
+
+        app.apply(Action::SetArchived(id.clone(), true), &ctx);
+        events.send(Event::ChatUpdated(Box::new(chat))).unwrap();
+        app.handle_events();
+        assert_eq!(undo(&app), Some(Action::SetArchived(id, false)));
+    }
+
+    #[test]
+    fn undo_takes_back_a_pin_and_restores_the_earlier_mute() {
+        let mut app = app();
+        let (backend, _commands) = Backend::recording();
+        app.backend = backend;
+        let id = "15550002222@s.whatsapp.net".to_owned();
+        let ends = crate::util::now() + 3600;
+        let mut chat = Chat::new(id.clone(), "Fixture".into());
+        chat.muted_until = Some(ends);
+        app.chats.push(chat);
+        let ctx = egui::Context::default();
+        let undo = |app: &App| app.toasts.iter().find_map(|toast| toast.undo.clone());
+
+        app.apply(Action::SetPinned(id.clone(), true), &ctx);
+        assert_eq!(undo(&app), Some(Action::SetPinned(id.clone(), false)));
+        app.toasts.clear();
+        app.apply(Action::SetPinned(id.clone(), false), &ctx);
+        assert_eq!(undo(&app), None, "an unpin cannot be put back in place");
+
+        app.apply(Action::SetMuted(id.clone(), Some(0)), &ctx);
+        let back = undo(&app).expect("muting can be undone");
+        assert_eq!(back, Action::SetMuted(id.clone(), Some(ends)));
+        app.apply(back, &ctx);
+        app.apply(Action::DismissToast(0), &ctx);
+        assert_eq!(app.chat(&id).unwrap().muted_until, Some(ends));
+        assert!(app.toasts.is_empty(), "undoing offers no further undo");
+    }
+
+    #[test]
     fn leaving_a_group_marks_it_read_only_and_can_archive() {
         let mut app = app();
         let me = "me@s.whatsapp.net";
