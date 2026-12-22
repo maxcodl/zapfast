@@ -1701,45 +1701,24 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             {
                 unsent_voice_strip(app, ui, samples);
             }
-            if app.editing.is_some() {
-                edit_strip(app, ui);
+            let strip = if app.editing.is_some() {
+                Some(Strip::Edit)
             } else if let Some(reply_id) = app.reply_to.clone() {
-                let quoted = app.reply_preview(&reply_id, &chat.id).cloned();
-                match quoted {
-                    Some(quoted) => reply_strip(app, ui, &quoted),
-                    None if reply_id.chat.is_some() => {
-                        // Losing the source page must never silently turn a
-                        // private reply into an unquoted send. The worker
-                        // resolves the original from the archive on Send.
-                        let palette = app.palette;
-                        let strip = widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
-                            ui.set_width(ui.available_width().max(0.0));
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.set_max_width((ui.available_width() - 40.0).max(0.0));
-                                    widgets::rich_text(
-                                        ui,
-                                        &crate::i18n::gettext(app.locale, "Original group message unavailable"),
-                                        theme::regular(12.5),
-                                        palette.secondary,
-                                    );
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if theme::icon_button(
-                                        ui, Icon::X, 16.0, palette.secondary, palette.text,
-                                        crate::i18n::gettext(app.locale, "Cancel reply (Esc)").as_ref(),
-                                    ).clicked() {
-                                        app.actions.push(Action::CancelReply);
-                                    }
-                                });
-                            });
-                        });
-                        ui.ctx().data_mut(|data| data.insert_temp(reply_strip_id(), strip.response.rect));
-                        strip_gap(ui);
+                match app.reply_preview(&reply_id, &chat.id).cloned() {
+                    Some(quoted) => Some(Strip::Reply(Box::new(quoted))),
+                    // Losing the source page must never silently turn a
+                    // private reply into an unquoted send. The worker
+                    // resolves the original from the archive on Send.
+                    None if reply_id.chat.is_some() => Some(Strip::ReplyUnavailable),
+                    None => {
+                        app.reply_to = None;
+                        None
                     }
-                    None => app.reply_to = None,
                 }
-            }
+            } else {
+                None
+            };
+            strip_slot(app, ui, &chat.id, strip);
             // Nearest the pill, under a reply. A caption goes without one.
             if app.pending.is_empty() && app.recording.is_none() {
                 link_preview_strip(app, ui);
@@ -2709,6 +2688,97 @@ fn upload_strips(app: &mut App, ui: &mut egui::Ui, chat: &str) {
     if let Some(id) = cancelled {
         app.actions.push(Action::CancelUpload(id));
     }
+}
+
+/// What stands above the composer while a message is written: the message it
+/// replies to, or the note that it edits one.
+#[derive(Clone)]
+enum Strip {
+    Edit,
+    Reply(Box<Message>),
+    ReplyUnavailable,
+}
+
+/// Opens and closes the strip above `chat`'s composer: the room it takes
+/// grows and shrinks, and what it says is cut off there. One that closes
+/// shows what it said last, and takes no clicks.
+fn strip_slot(app: &mut App, ui: &mut egui::Ui, chat: &str, strip: Option<Strip>) {
+    let id = egui::Id::unique(("composer-strip", chat));
+    let open = strip.is_some();
+    let shown = crate::motion::glide(ui.ctx(), id, if open { 1.0 } else { 0.0 });
+    // Made even while there is no strip, so the ids egui numbers after it
+    // stay the same when one comes or goes.
+    let area = ui.available_rect_before_wrap();
+    let mut slot = ui.new_child(egui::UiBuilder::new().max_rect(area));
+    let last = id.with("last");
+    let strip = match strip {
+        Some(strip) => {
+            let strip = std::sync::Arc::new(strip);
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(last, strip.clone()));
+            strip
+        }
+        None if shown > 0.0 => {
+            let Some(strip) = ui
+                .ctx()
+                .data(|data| data.get_temp::<std::sync::Arc<Strip>>(last))
+            else {
+                return;
+            };
+            slot.disable();
+            strip
+        }
+        None => {
+            ui.ctx()
+                .data_mut(|data| data.remove::<std::sync::Arc<Strip>>(last));
+            return;
+        }
+    };
+    if shown < 1.0 {
+        let height = ui
+            .ctx()
+            .data(|data| data.get_temp::<f32>(id.with("height")))
+            .unwrap_or_default();
+        let cut = area.with_max_y(area.top() + height * shown);
+        slot.set_clip_rect(ui.clip_rect().intersect(cut));
+    }
+    match &*strip {
+        Strip::Edit => edit_strip(app, &mut slot),
+        Strip::Reply(quoted) => reply_strip(app, &mut slot, quoted),
+        Strip::ReplyUnavailable => unavailable_reply_strip(app, &mut slot),
+    }
+    let height = slot.cursor().top() - area.top();
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(id.with("height"), height));
+    ui.add_space(height * shown);
+}
+
+fn unavailable_reply_strip(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let strip = widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
+        ui.set_width(ui.available_width().max(0.0));
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_max_width((ui.available_width() - 40.0).max(0.0));
+                widgets::rich_text(
+                    ui,
+                    &crate::i18n::gettext(app.locale, "Original group message unavailable"),
+                    theme::regular(12.5),
+                    palette.secondary,
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::icon_button(
+                    ui, Icon::X, 16.0, palette.secondary, palette.text,
+                    crate::i18n::gettext(app.locale, "Cancel reply (Esc)").as_ref(),
+                ).clicked() {
+                    app.actions.push(Action::CancelReply);
+                }
+            });
+        });
+    });
+    ui.ctx().data_mut(|data| data.insert_temp(reply_strip_id(), strip.response.rect));
+    strip_gap(ui);
 }
 
 fn edit_strip(app: &mut App, ui: &mut egui::Ui) {
