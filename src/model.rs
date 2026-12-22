@@ -2936,6 +2936,8 @@ pub struct Toast {
     pub message: String,
     pub kind: ToastKind,
     pub created: Instant,
+    /// What its Undo button does; without one it has no such button.
+    pub undo: Option<Action>,
 }
 
 /// A scroll request for the open chat's message list, from the keyboard.

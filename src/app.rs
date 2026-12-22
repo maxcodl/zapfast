@@ -168,6 +168,18 @@ impl ScrollRoute {
 const COMPOSING_TIMEOUT: Duration = Duration::from_secs(4);
 /// How long an info toast stays, including its fade.
 pub const INFO_TOAST_LIFETIME: Duration = Duration::from_millis(3200);
+/// Longer for a toast that offers Undo: it has to be read and reached.
+const UNDO_TOAST_LIFETIME: Duration = Duration::from_secs(6);
+
+/// How long an info toast stays.
+pub fn toast_lifetime(toast: &Toast) -> Duration {
+    if toast.undo.is_some() {
+        UNDO_TOAST_LIFETIME
+    } else {
+        INFO_TOAST_LIFETIME
+    }
+}
+
 /// Error toasts kept on screen at once; older ones give way to newer ones.
 const MAX_ERROR_TOASTS: usize = 3;
 /// Typing-state timeout when no stop event arrives.
@@ -871,6 +883,9 @@ pub struct App {
     /// under the pointer or lose Alt+Up/Down's place.
     all_unread_kept: HashSet<(AccountId, ChatId)>,
     pub toasts: Vec<Toast>,
+    /// The chat asked to be archived here, until WhatsApp has answered: only
+    /// then does its toast offer Undo.
+    archive_asked: Option<(AccountId, ChatId)>,
     pub actions: Vec<Action>,
     /// Invalidates editor history when a composer closes and reopens before
     /// another frame, including a new session reusing the same account id.
@@ -1846,6 +1861,7 @@ impl App {
             all_unread_stale: true,
             all_unread_kept: HashSet::new(),
             toasts: Vec::new(),
+            archive_asked: None,
             actions: Vec::new(),
             composer_undo_epoch: 0,
             prefilled: None,
@@ -2107,6 +2123,8 @@ impl App {
         self.park_composer();
         self.clear_account_ui();
         self.active = index;
+        // An Undo acts on the account on screen.
+        self.toasts.retain(|toast| toast.undo.is_none());
         self.adding_account = false;
         if let Some(abandoned) = abandoned {
             self.remove_account(abandoned);
@@ -5711,6 +5729,7 @@ impl App {
             Event::AccountRemoved => {}
             Event::ArchiveFailed { archived, failure } => {
                 use crate::backend::ArchiveFailure;
+                self.archive_asked = None;
                 let message = match failure {
                     ArchiveFailure::Offline if archived => crate::i18n::gettext(
                         self.locale,
@@ -5951,6 +5970,7 @@ impl App {
         // read would send receipts for messages nobody has seen.
         let remembered = self.open_chat.as_deref() == Some(chat.id.as_str());
         let is_open = live && remembered && self.chat_view();
+        self.confirm_archived(&chat);
         let mut chat = chat;
         if chat.unread == 0 {
             self.clear_chat_notifications(&chat.id);
@@ -7816,7 +7836,7 @@ impl App {
         }
         self.typing.retain(|_, typers| !typers.is_empty());
         self.toasts.retain(|toast| {
-            toast.kind == ToastKind::Error || toast.created.elapsed() < INFO_TOAST_LIFETIME
+            toast.kind == ToastKind::Error || toast.created.elapsed() < toast_lifetime(toast)
         });
         if self.settings.check_for_updates
             && !self.backend.is_offline()
@@ -9698,8 +9718,18 @@ impl App {
                     .retain(|upload| upload.id != id || !upload.gate.cancel());
             }
             Action::SetMuted(chat, until) => {
+                let before = self.chat(&chat).and_then(|known| known.muted_until);
                 if let Some(known) = self.chat_mut(&chat) {
                     known.muted_until = until;
+                }
+                // Not for channels: "Mute all channels" comes through here
+                // once for each of them.
+                let undo = Action::SetMuted(chat.clone(), before);
+                if until.is_some()
+                    && !chat.ends_with("@newsletter")
+                    && !self.undoing(&Action::SetMuted(chat.clone(), until))
+                {
+                    self.toast_undo(crate::i18n::gettext(self.locale, "Chat muted"), undo);
                 }
                 self.backend.send(Command::SetMuted(chat, until));
             }
@@ -10091,6 +10121,7 @@ impl App {
                 self.backend.send(Command::LeaveGroup { chat, archive });
             }
             Action::SetArchived(chat, archived) => {
+                self.archive_asked = archived.then(|| (self.account().id.clone(), chat.clone()));
                 self.backend.send(Command::SetArchived(chat, archived));
             }
             // The chat leaves the list once the phone confirmed, through
@@ -10111,6 +10142,12 @@ impl App {
                     } else {
                         0
                     };
+                }
+                if pinned {
+                    self.toast_undo(
+                        crate::i18n::gettext(self.locale, "Chat pinned"),
+                        Action::SetPinned(chat.clone(), false),
+                    );
                 }
                 self.backend.send(Command::SetPinned(chat, pinned));
             }
@@ -11471,6 +11508,7 @@ impl App {
             message,
             kind: ToastKind::Info,
             created: Instant::now(),
+            undo: None,
         });
         while self
             .toasts
@@ -11545,6 +11583,36 @@ impl App {
         }
     }
 
+    /// Says that something is done, with a button that takes it back. Only
+    /// the latest can be undone.
+    fn toast_undo(&mut self, message: impl Into<String>, undo: Action) {
+        self.toasts.retain(|toast| toast.undo.is_none());
+        self.toast(message);
+        if let Some(toast) = self.toasts.last_mut() {
+            toast.undo = Some(undo);
+        }
+    }
+
+    /// Whether `action` is what a toast's Undo asked for: taking something
+    /// back is not offered to be taken back again.
+    fn undoing(&self, action: &Action) -> bool {
+        self.toasts
+            .iter()
+            .any(|toast| toast.undo.as_ref() == Some(action))
+    }
+
+    /// Offers Undo once WhatsApp has archived the chat asked for here.
+    fn confirm_archived(&mut self, chat: &Chat) {
+        let asked = (self.account().id.clone(), chat.id.clone());
+        if chat.archived && !self.events_hidden && self.archive_asked.as_ref() == Some(&asked) {
+            self.archive_asked = None;
+            self.toast_undo(
+                crate::i18n::gettext(self.locale, "Chat archived"),
+                Action::SetArchived(asked.1, false),
+            );
+        }
+    }
+
     pub fn toast_error(&mut self, message: impl Into<String>) {
         let message = message.into();
         let said = self.toast_said(&message);
@@ -11572,6 +11640,7 @@ impl App {
             message,
             kind: ToastKind::Error,
             created: Instant::now(),
+            undo: None,
         });
     }
 
