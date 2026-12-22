@@ -1966,20 +1966,25 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                                 let caret_before = egui::TextEdit::load_state(ui.ctx(), id)
                                     .and_then(|state| state.cursor.char_range());
                                 let selection_before = caret_before.filter(|range| !range.is_empty());
+                                // Clear of the caret, which stands where the
+                                // hint would start.
+                                let mut hint = egui::text::LayoutJob::default();
+                                hint.append(
+                                    &if app.pending.is_empty() {
+                                        crate::i18n::gettext(app.locale, "Type a message")
+                                    } else {
+                                        crate::i18n::gettext(app.locale, "Add a caption")
+                                    },
+                                    3.0,
+                                    egui::TextFormat::simple(
+                                        theme::regular(BODY_SIZE),
+                                        palette.dim,
+                                    ),
+                                );
                                 let mut output = egui::TextEdit::multiline(&mut app.composer)
                                     .id(id)
                                     .frame(Frame::NONE.inner_margin(margin))
-                                    .hint_text(
-                                        egui::RichText::new(if app.pending.is_empty() {
-                                            crate::i18n::gettext(app.locale, "Type a message")
-                                                .into_owned()
-                                        } else {
-                                            crate::i18n::gettext(app.locale, "Add a caption")
-                                                .into_owned()
-                                        })
-                                        .color(palette.dim)
-                                        .font(theme::regular(BODY_SIZE)),
-                                    )
+                                    .hint_text(hint)
                                     .font(theme::regular(BODY_SIZE))
                                     .text_color(palette.text)
                                     .desired_rows(1)
