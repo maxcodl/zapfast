@@ -319,6 +319,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         viewer(app, ui, &sender);
     } else {
         let palette = app.palette;
+        // Centred, as the Calls page's is: half its own height above the
+        // middle, less the room `empty_state` leaves above itself.
+        ui.add_space((ui.available_height() / 2.0 - 46.0 - 48.0).max(0.0));
         widgets::empty_state(
             ui,
             &palette,
