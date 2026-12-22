@@ -999,6 +999,40 @@ pub fn paint_icon(ui: &egui::Ui, icon: Icon, rect: egui::Rect, size: f32, color:
     icon.image(color, size).paint_at(ui, icon_rect);
 }
 
+/// How far a button shrinks while it is held.
+const PRESSED: f32 = 0.95;
+
+/// Draws a button that shrinks around its centre while the pointer holds it.
+/// Only what it painted moves: its place, its click area and its id stay.
+fn pressable(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> Response) -> Response {
+    let layer = ui.layer_id();
+    let next = |ui: &egui::Ui| {
+        ui.ctx().graphics(|graphics| {
+            graphics
+                .get(layer)
+                .map_or(egui::layers::ShapeIdx(0), |list| list.next_idx())
+        })
+    };
+    let start = next(ui);
+    let response = add(ui);
+    let held = response.is_pointer_button_down_on();
+    let scale = crate::motion::glide(
+        ui.ctx(),
+        response.id.with("press"),
+        if held { PRESSED } else { 1.0 },
+    );
+    if scale < 1.0 {
+        let end = next(ui);
+        let shrink = egui::emath::TSTransform::new(
+            response.rect.center().to_vec2() * (1.0 - scale),
+            scale,
+        );
+        ui.ctx()
+            .graphics_mut(|graphics| graphics.entry(layer).transform_range(start, end, shrink));
+    }
+    response
+}
+
 /// The room an icon button keeps around its icon: one is this much wider
 /// than its icon.
 pub const ICON_BUTTON_PAD: f32 = 12.0;
@@ -1015,14 +1049,14 @@ pub fn icon_button(
     tooltip: &str,
 ) -> Response {
     let style = fastframe_ui::button_styles::FramelessIcon { color, hover };
-    let response = ui.add(
+    let button = 
         fastframe_ui::Button::icon_only(icon.image(color, size))
             .style(&style)
             .icon_size(size)
             // An icon-only button has no name of its own: the tooltip is
             // its name.
-            .accessibility_label(tooltip),
-    );
+            .accessibility_label(tooltip);
+    let response = pressable(ui, |ui| ui.add(button));
     reveal_focus(&response);
     #[cfg(any(test, feature = "demo"))]
     crate::ui::focus::name_button(ui.ctx(), tooltip, response.id);
@@ -1045,7 +1079,7 @@ pub fn circle_button(
     tooltip: &str,
 ) -> Response {
     let icon_size = diameter * 0.46;
-    let response = ui.add(
+    let button = 
         fastframe_ui::Button::icon_only(icon.image(icon_color, icon_size))
             .height(diameter)
             .icon_size(icon_size)
@@ -1055,8 +1089,8 @@ pub fn circle_button(
                 hover_background: fill_hover,
                 hover_foreground: icon_color,
             })
-            .accessibility_label(tooltip),
-    );
+            .accessibility_label(tooltip);
+    let response = pressable(ui, |ui| ui.add(button));
     reveal_focus(&response);
     focus_outline_on_fill(ui, response.id, response.rect, diameter / 2.0, fill);
     #[cfg(any(test, feature = "demo"))]
@@ -1117,11 +1151,10 @@ pub fn pill_button(ui: &mut egui::Ui, palette: &Palette, label: &str, primary: b
     } else {
         fastframe_ui::ButtonRole::Normal
     };
-    let response = ui.add(
-        fastframe_ui::Button::new(label)
-            .role(role)
-            .size(fastframe_ui::Size::Large),
-    );
+    let button = fastframe_ui::Button::new(label)
+        .role(role)
+        .size(fastframe_ui::Size::Large);
+    let response = pressable(ui, |ui| ui.add(button));
     reveal_focus(&response);
     focus_outline_on_fill(
         ui,
@@ -1155,7 +1188,7 @@ pub fn soft_button(
             .icon(icon.image(palette.text, SOFT_ICON))
             .icon_size(SOFT_ICON);
     }
-    let response = ui.add(button);
+    let response = pressable(ui, |ui| ui.add(button));
     reveal_focus(&response);
     // A filter that is off says so, which fastframe's button leaves unsaid.
     response.widget_info(|| {
