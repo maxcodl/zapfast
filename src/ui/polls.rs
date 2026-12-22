@@ -80,7 +80,10 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                 };
                 for (index, answer) in app.poll_draft.options.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
-                        let width = (ui.available_width() - 32.0).max(100.0);
+                        // Exactly the remove button's room: a wider row
+                        // would widen the dialog for every row after it.
+                        let button = 14.0 + theme::ICON_BUTTON_PAD + ui.spacing().item_spacing.x;
+                        let width = (ui.available_width() - button).max(100.0);
                         let answer_align = if crate::bidi::base_rtl(answer) {
                             Align::RIGHT
                         } else {
