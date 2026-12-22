@@ -523,21 +523,74 @@ const BADGE: f32 = 20.0;
 
 /// Chat-row unread badge, centred on `at` with one digit. A wider count grows
 /// to the left, so badges keep one right edge.
-pub fn badge(ui: &Ui, palette: &Palette, at: egui::Pos2, count: u32, muted: bool) -> f32 {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(badge_label(count), theme::semibold(11.0), palette.on_accent);
-    let width = (galley.size().x + 12.0).max(BADGE);
+/// `id` names what is counted: its number rolls when it changes.
+pub fn badge(
+    ui: &Ui,
+    palette: &Palette,
+    id: egui::Id,
+    at: egui::Pos2,
+    count: u32,
+    muted: bool,
+) -> f32 {
+    let number = RollingCount::new(ui, id, count, theme::semibold(11.0), palette.on_accent);
+    let width = (number.width() + 12.0).max(BADGE);
     let center = pos2(at.x - (width - BADGE) / 2.0, at.y);
     let rect = Rect::from_center_size(center, vec2(width, BADGE));
     let fill = if muted { palette.dim } else { palette.accent };
     ui.painter().rect_filled(rect, 10.0, fill);
-    ui.painter().galley(
-        rect.center() - galley.size() / 2.0,
-        galley,
-        palette.on_accent,
-    );
+    number.paint(ui, rect);
     width
+}
+
+/// The most a badge counts to: past it every number reads "99+".
+const COUNTED: u32 = 100;
+
+/// A badge's number, which rolls like a counter's wheel when it changes: the
+/// next number comes in from below as the last one leaves above, and the
+/// other way round when it falls.
+struct RollingCount {
+    /// The number shown, how far it has rolled up, and the one after it.
+    shown: std::sync::Arc<egui::Galley>,
+    next: Option<(f32, std::sync::Arc<egui::Galley>)>,
+    color: Color32,
+}
+
+impl RollingCount {
+    fn new(ui: &Ui, id: egui::Id, count: u32, font: egui::FontId, color: Color32) -> Self {
+        let at = crate::motion::glide(ui.ctx(), id.with("count"), count.min(COUNTED) as f32);
+        let lay = |number: u32| {
+            ui.painter()
+                .layout_no_wrap(badge_label(number), font.clone(), color)
+        };
+        let number = at.floor() as u32;
+        let way = at.fract();
+        Self {
+            shown: lay(number),
+            next: (way > 0.0).then(|| (way, lay(number + 1))),
+            color,
+        }
+    }
+
+    fn width(&self) -> f32 {
+        let from = self.shown.size().x;
+        self.next
+            .as_ref()
+            .map_or(from, |(way, next)| egui::lerp(from..=next.size().x, *way))
+    }
+
+    fn paint(self, ui: &Ui, badge: Rect) {
+        let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(badge));
+        let color = self.color;
+        let place = |galley: std::sync::Arc<egui::Galley>, down: f32| {
+            let min = badge.center() - galley.size() / 2.0 + vec2(0.0, down * badge.height());
+            painter.galley(min, galley, color);
+        };
+        let way = self.next.as_ref().map_or(0.0, |(way, _)| *way);
+        place(self.shown, -way);
+        if let Some((_, next)) = self.next {
+            place(next, 1.0 - way);
+        }
+    }
 }
 
 /// Height of [`icon_badge`], without its ring.
@@ -549,20 +602,20 @@ pub const ICON_BADGE_RING: f32 = 1.5;
 /// smaller than a chat row's badge, so most of the icon shows, and ringed in
 /// `ring`, the colour behind it (no ring where that colour cannot be painted
 /// twice). A wide count ("99+") moves left rather than past `max_right`.
-/// Returns the badge's rectangle, room for the ring included.
+/// Returns the badge's rectangle, room for the ring included. `id` names what
+/// is counted, as for [`badge`].
 pub fn icon_badge(
     ui: &Ui,
     palette: &Palette,
+    id: egui::Id,
     icon: Rect,
     count: u32,
     ring: Option<Color32>,
     max_right: f32,
 ) -> Rect {
-    let galley =
-        ui.painter()
-            .layout_no_wrap(badge_label(count), theme::semibold(9.0), palette.on_accent);
+    let number = RollingCount::new(ui, id, count, theme::semibold(9.0), palette.on_accent);
     let size = vec2(
-        (galley.size().x + 8.0).max(ICON_BADGE_HEIGHT),
+        (number.width() + 8.0).max(ICON_BADGE_HEIGHT),
         ICON_BADGE_HEIGHT,
     );
     let mut center = pos2(icon.right(), icon.top() - 1.0);
@@ -574,11 +627,7 @@ pub fn icon_badge(
         painter.rect_filled(outer, outer.height() / 2.0, ring);
     }
     painter.rect_filled(rect, rect.height() / 2.0, palette.accent);
-    painter.galley(
-        rect.center() - galley.size() / 2.0,
-        galley,
-        palette.on_accent,
-    );
+    number.paint(ui, rect);
     outer
 }
 
@@ -611,13 +660,14 @@ pub fn unread_dot(ui: &Ui, palette: &Palette, at: egui::Pos2, muted: bool) -> f3
 pub fn unread_indicator(
     ui: &Ui,
     palette: &Palette,
+    id: egui::Id,
     at: egui::Pos2,
     count: u32,
     marked: bool,
     muted: bool,
 ) -> f32 {
     if count > 0 {
-        badge(ui, palette, at, count, muted)
+        badge(ui, palette, id, at, count, muted)
     } else if marked {
         unread_dot(ui, palette, at, muted)
     } else {

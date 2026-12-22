@@ -336,6 +336,7 @@ fn entry_row(app: &mut App, ui: &mut egui::Ui, entry: Entry<'_>) -> egui::Respon
         let width = widgets::unread_indicator(
             ui,
             &palette,
+            entry.id,
             pos2(line_right - 10.0, line_y + 8.0),
             count,
             marked,
@@ -1030,6 +1031,7 @@ pub fn switcher_popup(
                         let w = widgets::unread_indicator(
                             ui,
                             &palette,
+                            egui::Id::unique(("subgroup-unread", &c.id)),
                             pos2(badge_right - 10.0, rect.center().y),
                             c.unread,
                             c.marked_unread,

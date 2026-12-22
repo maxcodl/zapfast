@@ -2192,6 +2192,7 @@ fn paint_row_head(
         let width = widgets::unread_indicator(
             ui,
             palette,
+            ui.id().with(("unread", head.id)),
             pos2(badge_right - 10.0, line_y + 8.0),
             head.count,
             head.marked_unread,
@@ -2581,6 +2582,7 @@ fn compact_row(app: &mut App, ui: &mut egui::Ui, chat: &Chat, reveal: bool) -> e
             widgets::unread_indicator(
                 ui,
                 &palette,
+                egui::Id::unique(("compact-unread", &chat.id)),
                 compact_badge_center(avatar_rect),
                 chat.unread,
                 chat.marked_unread,
@@ -3787,7 +3789,7 @@ mod tests {
         let mut width = 0.0;
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let palette = Palette::dark();
-            width = widgets::badge(ui, &palette, compact_badge_center(avatar), 120, true);
+            width = widgets::badge(ui, &palette, egui::Id::unique("count"), compact_badge_center(avatar), 120, true);
         });
         output.textures_delta.clear();
         let center = compact_badge_center(avatar);

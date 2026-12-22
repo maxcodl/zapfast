@@ -271,6 +271,7 @@ fn account_row(app: &App, ui: &mut egui::Ui, entry: &Entry) -> Option<RowClick> 
             let width = widgets::badge(
                 ui,
                 &palette,
+                egui::Id::unique(("account-unread", &entry.id)),
                 pos2(right - 12.0, rect.center().y),
                 entry.unread,
                 entry.muted,

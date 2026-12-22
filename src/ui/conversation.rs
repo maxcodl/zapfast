@@ -4883,6 +4883,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
             widgets::badge(
                 ui,
                 &palette,
+                egui::Id::unique(("return-unread", &chat.id)),
                 pos2(center.x + 14.0, center.y - 16.0),
                 unread,
                 false,

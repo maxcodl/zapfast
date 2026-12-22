@@ -567,6 +567,7 @@ fn destination_button(
             let drawn = widgets::icon_badge(
                 ui,
                 palette,
+                destination_id(destination),
                 Rect::from_center_size(plate.center(), Vec2::splat(ICON))
                     .with_min_y(plate.top() + 4.0),
                 badge,
