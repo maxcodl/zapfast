@@ -74,6 +74,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::CreatePoll(_) => 420.0,
                 Dialog::SendLocation(_) => 420.0,
                 Dialog::PollResults { .. }
+                | Dialog::Pins(_)
                 | Dialog::InteractiveList { .. }
                 | Dialog::MessageInfo { .. } => {
                     420.0_f32.min((ui.ctx().content_rect().width() - 64.0).max(180.0))
@@ -99,6 +100,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::Labels => super::labels::manager(app, ui, &palette),
                 Dialog::Shortcuts => shortcuts(app, ui),
                 Dialog::AllMedia => super::all_media::show(app, ui),
+                Dialog::Pins(chat) => super::pins::show(app, ui, &chat),
                 Dialog::About => about(app, ui),
                 Dialog::ConfirmUnlink => confirm_unlink(app, ui),
                 Dialog::ConfirmRemoveAccount(id) => confirm_remove(app, ui, id),

@@ -533,6 +533,9 @@ pub struct Settings {
     /// with the phone's "Keep chats archived". Off, a new message brings the
     /// chat back to the list.
     pub keep_chats_archived: bool,
+    /// Keep what others sent readable here, marked, after they delete it for
+    /// everyone. Nothing about it leaves this computer.
+    pub keep_deleted: bool,
     /// Proxy for WhatsApp, media, and updates, such as
     /// `socks5h://127.0.0.1:9050`. Empty follows `ALL_PROXY` / `HTTPS_PROXY`.
     pub proxy: String,
@@ -741,6 +744,7 @@ impl Default for Settings {
             group_sounds: true,
             download_folder: None,
             keep_chats_archived: true,
+            keep_deleted: false,
             proxy: String::new(),
             check_for_updates: true,
             download_updates_automatically: false,

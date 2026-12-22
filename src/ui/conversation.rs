@@ -259,7 +259,12 @@ fn pin_banner(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
     );
     theme::paint_icon(ui, Icon::Pin, icon, 14.0, palette.accent);
     let text_left = icon_left + PIN_ICON + 8.0;
-    let text_width = (bar.right() - PIN_ROW_INSET - text_left).max(1.0);
+    // The button at the end lists them all.
+    let all = Rect::from_center_size(
+        pos2(bar.right() - PIN_ROW_INSET - 14.0, bar.center().y),
+        Vec2::splat(28.0),
+    );
+    let text_width = (all.left() - 8.0 - text_left).max(1.0);
     let label = widgets::line(
         ui,
         &crate::markup::plain(&app.resolve_mention_tokens(&row.text), &[]),
@@ -280,7 +285,22 @@ fn pin_banner(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
         .replace("{text}", &row.text);
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &described));
-    if response.clicked() {
+    let mut end = ui.new_child(egui::UiBuilder::new().max_rect(all).layout(
+        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+    ));
+    if theme::icon_button(
+        &mut end,
+        Icon::ChevronRight,
+        18.0,
+        palette.secondary,
+        palette.text,
+        &crate::i18n::gettext(app.locale, "Pinned messages"),
+    )
+    .clicked()
+    {
+        app.actions
+            .push(Action::ShowDialog(Dialog::Pins(chat.id.clone())));
+    } else if response.clicked() {
         app.actions.push(Action::OpenMessage {
             chat: chat.id.clone(),
             message: row.id.clone(),
@@ -3324,9 +3344,21 @@ fn pin_notice_label(
         .replace("{}", &names(&row.pinner.sender, None))
 }
 
+/// The words before a message's time: that its sender deleted it and this
+/// copy was kept, or that it was edited.
+fn footer_words(locale: crate::i18n::Locale, message: &Message) -> Option<String> {
+    if message.kept_deleted {
+        Some(crate::i18n::gettext(locale, "deleted").into_owned())
+    } else {
+        message
+            .edited
+            .then(|| crate::i18n::gettext(locale, "edited").into_owned())
+    }
+}
+
 /// The pins the line under the header shows: one that has run out its seven
 /// days leaves, whether or not a refresh has reached this window yet.
-fn live_pins(rows: &[crate::archive::Pinned], now: i64) -> Vec<crate::archive::Pinned> {
+pub(super) fn live_pins(rows: &[crate::archive::Pinned], now: i64) -> Vec<crate::archive::Pinned> {
     rows.iter()
         .filter(|row| row.expires_at > now)
         .cloned()
@@ -7491,13 +7523,9 @@ fn footer_width(
 ) -> f32 {
     let font = theme::regular(11.0);
     let time = clock_width(ui, message);
-    let edited = if message.edited {
+    let edited = if let Some(marks) = footer_words(locale, message) {
         ui.painter()
-            .layout_no_wrap(
-                crate::i18n::gettext(locale, "edited").into_owned(),
-                font,
-                Color32::WHITE,
-            )
+            .layout_no_wrap(marks, font, Color32::WHITE)
             .size()
             .x
             + 4.0
@@ -7768,13 +7796,8 @@ fn footer(
         font.clone(),
         palette.secondary,
     );
-    let edited = message.edited.then(|| {
-        ui.painter().layout_no_wrap(
-            crate::i18n::gettext(view.locale, "edited").into_owned(),
-            font,
-            palette.dim,
-        )
-    });
+    let edited = footer_words(view.locale, message)
+        .map(|marks| ui.painter().layout_no_wrap(marks, font, palette.dim));
     // A red dot alone does not say what went wrong or what to do. The word
     // uses the text colour: the danger red on an outgoing bubble is too faint
     // to read, and the red icon beside it already carries the alarm.
@@ -8560,16 +8583,38 @@ fn context_menu(
         ui.close();
     }
     let pinned = view.pins.is_some_and(|ids| ids.contains(&message.id));
-    let pin_label = if pinned {
-        crate::i18n::gettext(view.locale, "Unpin message")
+    if matches!(message.content, Content::Revoked) {
+    } else if pinned {
+        let label = crate::i18n::gettext(view.locale, "Unpin message");
+        if item(ui, Icon::Pin, &label) {
+            actions.push(Action::SetMessagePinned {
+                chat: chat.clone(),
+                message: message.id.clone(),
+                pinned: false,
+                secs: 0,
+            });
+        }
     } else {
-        crate::i18n::gettext(view.locale, "Pin message")
-    };
-    if !matches!(message.content, Content::Revoked) && item(ui, Icon::Pin, &pin_label) {
-        actions.push(Action::SetMessagePinned {
-            chat: chat.clone(),
-            message: message.id.clone(),
-            pinned: !pinned,
+        // Like Mute in a chat's menu: the three lengths WhatsApp offers.
+        let options = [
+            (crate::i18n::gettext(view.locale, "24 hours"), 86_400),
+            (crate::i18n::gettext(view.locale, "7 days"), 7 * 86_400),
+            (crate::i18n::gettext(view.locale, "30 days"), 30 * 86_400),
+        ];
+        let labels: Vec<&str> = options.iter().map(|(label, _)| label.as_ref()).collect();
+        let label = crate::i18n::gettext(view.locale, "Pin message");
+        widgets::submenu(ui, &palette, Icon::Pin, &label, &labels, |ui| {
+            for (label, secs) in &options {
+                if widgets::menu_item(ui, &palette, None, label) {
+                    actions.push(Action::SetMessagePinned {
+                        chat: chat.clone(),
+                        message: message.id.clone(),
+                        pinned: true,
+                        secs: *secs,
+                    });
+                    ui.close();
+                }
+            }
         });
     }
     if crate::app::can_select(&message.content)
@@ -10068,6 +10113,7 @@ fn carousel_row(message: &Message, index: usize, card: &crate::model::Interactiv
         from_me: message.from_me,
         timestamp: message.timestamp,
         history_order: message.history_order,
+        kept_deleted: message.kept_deleted,
         content: Content::Interactive {
             text: card.body.clone(),
             card: None,
@@ -13551,6 +13597,7 @@ mod tests {
             from_me: true,
             timestamp: now,
             history_order: None,
+            kept_deleted: false,
             content: Content::text("Synthetic message"),
             status: Delivery::Sent,
             delivered_at: None,
@@ -13810,6 +13857,7 @@ END:VCARD"
             from_me: false,
             timestamp: 1,
             history_order: None,
+            kept_deleted: false,
             content: Content::Image {
                 motion: None,
                 caption: None,
@@ -13948,6 +13996,7 @@ END:VCARD"
             forwarded: false,
             thumbnail: None,
             history_order: None,
+            kept_deleted: false,
         }
     }
 
@@ -15190,6 +15239,7 @@ END:VCARD"
             quoted: None,
             reactions: Vec::new(),
             history_order: None,
+            kept_deleted: false,
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
@@ -15452,6 +15502,7 @@ mod reaction_tests {
             quoted: None,
             reactions,
             history_order: None,
+            kept_deleted: false,
             edited: false,
             mentions: Vec::new(),
             forwarded: false,

@@ -559,6 +559,30 @@ fn sections(app: &App) -> Vec<Section> {
         },
     );
     chats.row(
+        translated(locale, "Keep deleted messages"),
+        translated(
+            locale,
+            "What others delete for everyone stays readable here, marked as deleted. Nothing is sent to anyone.",
+        ),
+        move |ui, app| {
+            let mut keep = app.settings.keep_deleted;
+            let response = widgets::switch(ui, &mut keep);
+            theme::reveal_focus(&response);
+            let label = crate::i18n::gettext(app.locale, "Keep deleted messages");
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::CheckBox,
+                    ui.is_enabled(),
+                    keep,
+                    label.as_ref(),
+                )
+            });
+            if response.changed() {
+                app.actions.push(Action::SetKeepDeleted(keep));
+            }
+        },
+    );
+    chats.row(
         translated(locale, "Locked chats code"),
         translated(
             locale,

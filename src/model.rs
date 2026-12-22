@@ -648,6 +648,10 @@ pub struct Message {
     pub quoted: Option<Quoted>,
     pub reactions: Vec<Reaction>,
     pub edited: bool,
+    /// Whether the sender deleted it for everyone and this copy was kept, as
+    /// Settings asked.
+    #[serde(default)]
+    pub kept_deleted: bool,
     /// Mentions in the text or caption.
     #[serde(default)]
     pub mentions: Vec<MentionRef>,
@@ -2760,6 +2764,8 @@ pub enum Dialog {
     Shortcuts,
     /// The recent media, documents and links of every chat.
     AllMedia,
+    /// Every pinned message of a chat.
+    Pins(ChatId),
     About,
     ConfirmUnlink,
     ConfirmRemoveAccount(AccountId),
@@ -3556,6 +3562,9 @@ pub enum Action {
         chat: ChatId,
         message: String,
         pinned: bool,
+        /// How long a pin lasts, in seconds: 24 hours, 7 days or 30 days.
+        /// Ignored by an unpin.
+        secs: i64,
     },
     /// Marks a chat as a favorite, or removes the mark, here and on the phone.
     SetFavorite(ChatId, bool),
@@ -3785,6 +3794,7 @@ pub enum Action {
     SetDownloadFolder(Option<PathBuf>),
     /// Keeps archived chats archived when a new message comes, or not.
     SetKeepChatsArchived(bool),
+    SetKeepDeleted(bool),
     /// Saves the proxy setting and reconnects. Empty follows the environment.
     SetProxy(String),
     /// Picks the microphone, speaker or camera every recording, sound and call uses; `None` is
@@ -4921,6 +4931,7 @@ mod tests {
             quoted: None,
             reactions: Vec::new(),
             history_order: None,
+            kept_deleted: false,
             edited: false,
             mentions: Vec::new(),
             forwarded: false,

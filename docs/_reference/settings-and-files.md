@@ -193,6 +193,10 @@ name or description, in the interface language or in English.
   Requests that cannot be sent still back off the whole account. Pages fetched
   this way go into the archive without moving the view. A chat the phone says
   has nothing older is not asked again.
+- **Keep deleted messages**: off by default. When on, a message someone else
+  deletes for everyone stays readable here with **deleted** beside its time,
+  and its downloaded file stays too. This happens on your computer only:
+  nothing is sent to WhatsApp or to them.
 - **Keep chats archived**: on by default. When off, a new message, received or
   sent, brings an archived chat back to the list. Applies to all accounts here
   whose phone has not sent its own **Keep chats archived**; once a phone has,

@@ -105,6 +105,7 @@ mod tests {
             from_me,
             timestamp,
             history_order: None,
+            kept_deleted: false,
             content: Content::Call {
                 video: false,
                 status: CallStatus::Missed,

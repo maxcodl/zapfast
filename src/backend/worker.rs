@@ -1449,6 +1449,7 @@ pub async fn run(
         download_folder: None,
         cleaned_download_folders: HashSet::new(),
         keep_chats_archived: true,
+        keep_deleted: false,
         phone_unarchive_chats,
         phone_unarchive_unread,
         link_previews_disabled,
@@ -2070,6 +2071,8 @@ struct Worker {
     /// sent its own. Off, a new message unarchives its chat here, as the
     /// phone does; WhatsApp sends no mutation for it.
     keep_chats_archived: bool,
+    /// Whether what others delete for everyone is kept, marked.
+    keep_deleted: bool,
     /// The phone's own "Keep chats archived", inverted as WhatsApp sends it
     /// (`Some(true)`: a new message unarchives). It wins over Settings'.
     phone_unarchive_chats: Option<bool>,
@@ -2642,8 +2645,12 @@ impl Worker {
     }
 
     /// Marks a message deleted for everyone and removes the cached files
-    /// only it used; false when the archive has no such message.
+    /// only it used; false when the archive has no such message. What someone
+    /// else sent is marked and kept instead when Settings says so.
     fn revoke_here(&self, chat: &str, id: &str) -> bool {
+        if self.keep_deleted && matches!(self.archive.keep_deleted(chat, id), Ok(true)) {
+            return true;
+        }
         let files = self
             .archive
             .files_only_in(&[chat.to_owned()], id)
@@ -6212,6 +6219,7 @@ impl Worker {
             quoted,
             reactions: Vec::new(),
             history_order: None,
+            kept_deleted: false,
             edited: false,
             mentions,
             forwarded: forwarded_of(base),
@@ -6800,6 +6808,7 @@ impl Worker {
             quoted: None,
             reactions: Vec::new(),
             history_order: None,
+            kept_deleted: false,
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
@@ -7485,6 +7494,7 @@ impl Worker {
                     quoted,
                     reactions,
                     history_order: message.history_order,
+                    kept_deleted: false,
                     edited: message.edited,
                     mentions,
                     forwarded: message.forwarded,
@@ -8719,6 +8729,7 @@ impl Worker {
                 self.download_folder = folder;
             }
             Command::SetKeepChatsArchived(keep) => self.keep_chats_archived = keep,
+            Command::SetKeepDeleted(keep) => self.keep_deleted = keep,
             Command::Resumed => self.resumed(),
             Command::SetChatSound { chat, sound } => {
                 let _ = self.archive.set_notification_sound(&chat, sound.as_ref());
@@ -9914,7 +9925,8 @@ impl Worker {
                 chat,
                 message,
                 pinned,
-            } => self.set_pin(chat, message, pinned),
+                secs,
+            } => self.set_pin(chat, message, pinned, secs),
             Command::MessagePinned {
                 chat,
                 message,
@@ -10943,6 +10955,7 @@ impl Worker {
             quoted: shown,
             reactions: Vec::new(),
             history_order: None,
+            kept_deleted: false,
             edited: false,
             mentions,
             forwarded: false,
@@ -11061,6 +11074,7 @@ impl Worker {
             quoted: shown,
             reactions: Vec::new(),
             history_order: None,
+            kept_deleted: false,
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
@@ -13646,7 +13660,18 @@ impl Worker {
         *slot
     }
 
-    fn set_pin(&mut self, chat: ChatId, id: String, pinned: bool) {
+    fn set_pin(&mut self, chat: ChatId, id: String, pinned: bool, secs: i64) {
+        // WhatsApp offers three pin lengths; anything else pins for 7 days.
+        let duration = match secs {
+            86_400 => PinDuration::Hours24,
+            2_592_000 => PinDuration::Days30,
+            _ => PinDuration::Days7,
+        };
+        let secs = match duration {
+            PinDuration::Hours24 => 86_400,
+            PinDuration::Days30 => 2_592_000,
+            _ => PIN_SECS,
+        };
         let generation = self.next_pin_generation(&chat, &id);
         let session = self.star_session;
         let commands = self.commands.clone();
@@ -13665,7 +13690,7 @@ impl Worker {
                 at: now,
                 generation,
                 session,
-                expires_at: now + PIN_SECS,
+                expires_at: now + secs,
                 result: Err(
                     crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
                 ),
@@ -13680,7 +13705,7 @@ impl Worker {
                 at: now,
                 generation,
                 session,
-                expires_at: now + PIN_SECS,
+                expires_at: now + secs,
                 result: Err(crate::i18n::gettext(
                     self.locale,
                     "This message is not stored on this computer",
@@ -13693,14 +13718,14 @@ impl Worker {
         let participant = (jid.is_group() && !from_me)
             .then(|| target.sender.clone())
             .and_then(|sender| Self::jid_of(&sender));
-        let expires_at = now + PIN_SECS;
+        let expires_at = now + secs;
         tokio::spawn(async move {
             let target = whatsapp_rust::MessageId::new(&id).and_then(|message_id| {
                 whatsapp_rust::MessageRef::new(&jid, message_id, participant.as_ref(), from_me)
             });
             let result = match target {
                 Ok(target) if pinned => client
-                    .pin_message(&target, PinDuration::Days7)
+                    .pin_message(&target, duration)
                     .await
                     .map(|_| ())
                     .map_err(|error| error.to_string()),
@@ -16003,6 +16028,7 @@ pub(super) async fn file_outbound(
         quoted: None,
         reactions: Vec::new(),
         history_order: None,
+        kept_deleted: false,
         edited: false,
         mentions: mentions
             .into_iter()
@@ -17395,6 +17421,7 @@ mod tests {
             }),
             reactions: Vec::new(),
             history_order: None,
+            kept_deleted: false,
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
@@ -21418,6 +21445,7 @@ mod tests {
                 emoji: "👍".into(),
             }],
             history_order: None,
+            kept_deleted: false,
             edited: true,
             mentions: Vec::new(),
             forwarded: false,
@@ -22958,6 +22986,7 @@ mod receipt_tests {
             download_folder: None,
             cleaned_download_folders: HashSet::new(),
             keep_chats_archived: true,
+            keep_deleted: false,
             phone_unarchive_chats: None,
             phone_unarchive_unread: false,
             link_previews_disabled: false,
@@ -23164,6 +23193,7 @@ mod receipt_tests {
             quoted: None,
             reactions: Vec::new(),
             history_order: None,
+            kept_deleted: false,
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
@@ -29894,6 +29924,31 @@ mod missing_attachment_tests {
                 .try_iter()
                 .any(|event| matches!(event, Event::MessageUpdated(_)))
         );
+    }
+
+    #[test]
+    fn what_others_delete_is_kept_and_marked_only_when_asked() {
+        let (mut worker, _, _, _) = receipt_tests::worker();
+        let cache = worker.dirs.media_cache_dir();
+        std::fs::create_dir_all(&cache).unwrap();
+        let file = cache.join("kept.jpg");
+        std::fs::write(&file, b"jpeg").unwrap();
+        let row = stored(&worker, &file);
+        worker.keep_deleted = true;
+        assert!(worker.revoke_here(&row.chat, &row.id));
+        let kept = worker.archive.message(&row.chat, &row.id).unwrap().unwrap();
+        assert!(kept.kept_deleted);
+        assert_eq!(kept.content, row.content, "its words and file stay");
+        assert!(file.exists());
+        // Our own deletions, made on the phone, still take the message.
+        let mut own = row.clone();
+        own.id = "own".into();
+        own.from_me = true;
+        worker.archive.insert_message(&own, None).unwrap();
+        assert!(worker.revoke_here(&own.chat, &own.id));
+        let own = worker.archive.message(&own.chat, &own.id).unwrap().unwrap();
+        assert!(matches!(own.content, Content::Revoked));
+        assert!(!own.kept_deleted);
     }
 
     #[test]

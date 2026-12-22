@@ -1614,6 +1614,9 @@ impl App {
             account.backend.send(Command::SetKeepChatsArchived(
                 app.settings.keep_chats_archived,
             ));
+            account
+                .backend
+                .send(Command::SetKeepDeleted(app.settings.keep_deleted));
         }
         let login_waker = waker.clone();
         app.login_item.read(move || login_waker.wake());
@@ -2295,6 +2298,9 @@ impl App {
         account.backend.send(Command::SetKeepChatsArchived(
             self.settings.keep_chats_archived,
         ));
+        account
+            .backend
+            .send(Command::SetKeepDeleted(self.settings.keep_deleted));
         self.account_before_adding = Some(self.account().id.clone());
         self.park_composer();
         self.clear_account_ui();
@@ -10289,6 +10295,7 @@ impl App {
                 chat,
                 message,
                 pinned,
+                secs,
             } => {
                 // WhatsApp keeps three active pins per chat, and the phone
                 // replaces an existing one when a fourth arrives. Refuse the
@@ -10309,6 +10316,7 @@ impl App {
                         chat,
                         message,
                         pinned,
+                        secs,
                     });
                 }
             }
@@ -11279,6 +11287,13 @@ impl App {
                     account
                         .backend
                         .send(Command::SetDownloadFolder(folder.clone()));
+                }
+            }
+            Action::SetKeepDeleted(keep) => {
+                self.settings.keep_deleted = keep;
+                self.settings_dirty = true;
+                for account in &self.accounts {
+                    account.backend.send(Command::SetKeepDeleted(keep));
                 }
             }
             Action::SetKeepChatsArchived(keep) => {
@@ -17355,6 +17370,7 @@ mod tests {
             quoted: None,
             reactions: Vec::new(),
             history_order: None,
+            kept_deleted: false,
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
@@ -22626,6 +22642,7 @@ mod tests {
                 chat: chat.clone(),
                 message: "d".into(),
                 pinned: true,
+                secs: 7 * 86_400,
             },
             &ctx,
         );
@@ -22644,6 +22661,7 @@ mod tests {
                 chat,
                 message: "a".into(),
                 pinned: false,
+                secs: 7 * 86_400,
             },
             &ctx,
         );
@@ -22750,15 +22768,20 @@ mod tests {
                 chat,
                 message: "d".into(),
                 pinned: true,
+                secs: 86_400,
             },
             &egui::Context::default(),
         );
         assert!(
             matches!(
                 commands.try_recv(),
-                Ok(Command::SetMessagePinned { pinned: true, .. })
+                Ok(Command::SetMessagePinned {
+                    pinned: true,
+                    secs: 86_400,
+                    ..
+                })
             ),
-            "expired rows leave a free slot"
+            "expired rows leave a free slot, and the chosen length goes with the pin"
         );
     }
 
@@ -23457,6 +23480,7 @@ mod tests {
             quoted: None,
             reactions: Vec::new(),
             history_order: None,
+            kept_deleted: false,
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
@@ -29980,6 +30004,7 @@ mod name_tests {
             quoted: None,
             reactions: Vec::new(),
             history_order: None,
+            kept_deleted: false,
             edited: false,
             mentions: vec![MentionRef {
                 user: "15550001111".into(),
@@ -30299,6 +30324,7 @@ mod app_lock_tests {
             quoted: None,
             reactions: Vec::new(),
             history_order: None,
+            kept_deleted: false,
             edited: false,
             mentions: Vec::new(),
             forwarded: false,

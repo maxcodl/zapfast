@@ -279,6 +279,7 @@ impl Worker {
             }),
             reactions: Vec::new(),
             history_order: None,
+            kept_deleted: false,
             edited: false,
             mentions: Vec::new(),
             forwarded: false,

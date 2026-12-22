@@ -293,6 +293,7 @@ fn message(chat: &str, id: &str, from_me: bool, timestamp: i64, content: Content
         quoted: None,
         reactions: Vec::new(),
         history_order: None,
+        kept_deleted: false,
         edited: false,
         mentions: Vec::new(),
         forwarded: false,
@@ -3929,6 +3930,10 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             // One pinned message: its line under the chat header and its mark
             // on the bubble.
             "pinned" => pin_sample(app),
+            "pins" => {
+                pin_sample(app);
+                app.dialog = app.open_chat.clone().map(Dialog::Pins);
+            }
             "light" => {
                 app.settings.theme = ThemeChoice::Light;
             }
@@ -10974,6 +10979,7 @@ mod tests {
             "updates-composer",
             "updates-rtl",
             "pinned",
+            "pins",
         ] {
             let mut app = self::app();
             apply_flags(&mut app, Some(page));

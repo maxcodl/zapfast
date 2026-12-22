@@ -847,6 +847,8 @@ pub enum Command {
     /// Whether archived chats stay archived when a new message arrives or is
     /// sent; when not, a new message unarchives the chat here.
     SetKeepChatsArchived(bool),
+    /// Whether messages others delete for everyone stay readable here.
+    SetKeepDeleted(bool),
     /// The machine woke up from sleep: a link open across it can still look
     /// established while nothing arrives, so reconnect it now.
     Resumed,
@@ -1074,6 +1076,9 @@ pub enum Command {
         chat: ChatId,
         message: String,
         pinned: bool,
+        /// How long a pin lasts, in seconds: 24 hours, 7 days or 30 days.
+        /// Ignored by an unpin.
+        secs: i64,
     },
     /// Result of a pin or unpin request.
     MessagePinned {

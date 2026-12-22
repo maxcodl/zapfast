@@ -29,6 +29,7 @@ pub mod new_group;
 pub(crate) mod overlay;
 pub mod pane;
 pub mod picker;
+pub mod pins;
 pub mod polls;
 pub mod rail;
 pub mod settings;
@@ -1568,6 +1569,7 @@ mod idle_tests {
             quoted: None,
             reactions: Vec::new(),
             history_order: None,
+            kept_deleted: false,
             edited: false,
             mentions: Vec::new(),
             forwarded: false,
@@ -1627,6 +1629,7 @@ mod idle_tests {
                 quoted: None,
                 reactions: Vec::new(),
                 history_order: None,
+                kept_deleted: false,
                 edited: false,
                 mentions: Vec::new(),
                 forwarded: false,
@@ -2063,6 +2066,7 @@ mod idle_tests {
                 forwarded: false,
                 thumbnail: None,
                 history_order: None,
+                kept_deleted: false,
             });
         }
         conversation.complete = true;

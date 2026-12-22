@@ -1119,6 +1119,7 @@ impl Worker {
             from_me: entry.from_me,
             timestamp: entry.timestamp,
             history_order: None,
+            kept_deleted: false,
             content: Content::Call {
                 video: entry.video,
                 status: entry.status,
@@ -2311,6 +2312,7 @@ mod tests {
             from_me: true,
             timestamp: 1_700_000_000,
             history_order: None,
+            kept_deleted: false,
             content: Content::Call {
                 video: false,
                 status: CallStatus::Answered,

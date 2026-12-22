@@ -351,6 +351,7 @@ impl Worker {
             forwarded: false,
             thumbnail: None,
             history_order: None,
+            kept_deleted: false,
         };
         if let Err(error) = self.archive.insert_message(&notice, None) {
             log::warn!("could not file a disappearing-messages notice: {error}");
