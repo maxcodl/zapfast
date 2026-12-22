@@ -3789,7 +3789,14 @@ mod tests {
         let mut width = 0.0;
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let palette = Palette::dark();
-            width = widgets::badge(ui, &palette, egui::Id::unique("count"), compact_badge_center(avatar), 120, true);
+            width = widgets::badge(
+                ui,
+                &palette,
+                egui::Id::unique("count"),
+                compact_badge_center(avatar),
+                120,
+                true,
+            );
         });
         output.textures_delta.clear();
         let center = compact_badge_center(avatar);

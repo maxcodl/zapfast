@@ -131,9 +131,16 @@ fn label_chips(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let mut pick: Option<Option<String>> = None;
     for (index, (id, name, count, color)) in rows.into_iter().enumerate() {
         let selected = active.as_deref() == Some(id.as_str());
-        let chip =
-            widgets::unread_chip(ui, app.locale, palette, Some(color), &name, count, selected.into())
-                .tab_stop(Stop::Label(u8::try_from(index).unwrap_or(u8::MAX)));
+        let chip = widgets::unread_chip(
+            ui,
+            app.locale,
+            palette,
+            Some(color),
+            &name,
+            count,
+            selected.into(),
+        )
+        .tab_stop(Stop::Label(u8::try_from(index).unwrap_or(u8::MAX)));
         ui.ctx()
             .data_mut(|data| data.insert_temp(chip_id(&id), chip.rect));
         if chip.clicked() {
