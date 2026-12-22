@@ -516,11 +516,13 @@ fn destination_button(
             };
             let ring =
                 (behind.is_opaque() && !(palette.vibrant() && (lit || hovered))).then_some(behind);
-            // Inside the rail however wide the count.
+            // Inside the rail however wide the count, and over the plate's
+            // top edge, so a wide one leaves most of the icon showing.
             let drawn = widgets::icon_badge(
                 ui,
                 palette,
-                Rect::from_center_size(plate.center(), Vec2::splat(ICON)),
+                Rect::from_center_size(plate.center(), Vec2::splat(ICON))
+                    .with_min_y(plate.top() + 4.0),
                 badge,
                 ring,
                 cell.right() - BADGE_MARGIN,
