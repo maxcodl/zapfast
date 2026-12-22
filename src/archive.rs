@@ -163,6 +163,16 @@ CREATE TABLE IF NOT EXISTS motion_clips (
 CREATE TRIGGER IF NOT EXISTS delete_motion_clips AFTER DELETE ON messages BEGIN
     DELETE FROM motion_clips WHERE chat = OLD.chat AND parent = OLD.id;
 END;
+CREATE TABLE IF NOT EXISTS hd_copies (
+    chat TEXT NOT NULL,
+    parent TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    raw BLOB NOT NULL,
+    PRIMARY KEY (chat, parent, sender)
+);
+CREATE TRIGGER IF NOT EXISTS delete_hd_copies AFTER DELETE ON messages BEGIN
+    DELETE FROM hd_copies WHERE chat = OLD.chat AND parent = OLD.id;
+END;
 CREATE INDEX IF NOT EXISTS messages_stickers ON messages (from_me, timestamp)
     WHERE json_extract(content, '$.kind') = 'sticker';
 CREATE INDEX IF NOT EXISTS messages_calls ON messages (timestamp)
@@ -278,7 +288,7 @@ const CHAT_COLUMNS: &str =
                     c.info_locked, c.group_admin, c.group_description, c.voice_speed,
                     c.group_settings, c.parent_group_jid,
                     (c.is_parent_group != 0 OR EXISTS(SELECT 1 FROM communities cm WHERE cm.id = c.id)),
-                    c.is_default_sub_group";
+                    c.is_default_sub_group, c.auto_download";
 
 /// The indexes `Archive::unread_mention` reads. They name columns that
 /// `MIGRATIONS` adds, so they are created after it.
@@ -354,6 +364,8 @@ const MIGRATIONS: &[(&str, &str, &str)] = &[
     ("chats", "history_start", "INTEGER NOT NULL DEFAULT 0"),
     // NULL plays voice messages at the speed in Settings.
     ("chats", "voice_speed", "REAL"),
+    // NULL downloads files by themselves as Settings say.
+    ("chats", "auto_download", "INTEGER"),
     // A group's permissions and admins as JSON; NULL until its metadata says.
     ("chats", "group_settings", "TEXT"),
     ("contacts", "first_name", "TEXT"),
@@ -487,6 +499,7 @@ fn chat_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Chat> {
         parent_group_jid: row.get(28)?,
         is_parent_group: row.get(29)?,
         is_default_sub_group: row.get(30)?,
+        auto_download: row.get(31)?,
     })
 }
 
@@ -1151,6 +1164,15 @@ impl Archive {
         Ok(())
     }
 
+    /// Whether a chat's files download without a click; `None` follows Settings.
+    pub fn set_auto_download(&self, id: &str, choice: Option<bool>) -> Result<()> {
+        self.connection.execute(
+            "UPDATE chats SET auto_download = ?2 WHERE id = ?1",
+            params![id, choice],
+        )?;
+        Ok(())
+    }
+
     /// A chat's own voice message speed; `None` follows Settings. Any other
     /// speed is stored as the nearest supported one.
     pub fn set_voice_speed(&self, id: &str, speed: Option<f32>) -> Result<()> {
@@ -1537,6 +1559,44 @@ impl Archive {
             .optional()
     }
 
+    /// Keeps the download keys of the HD copy of a photo or video, which may
+    /// not be here yet. Returns whether the copy is new or has changed.
+    pub fn put_hd_copy(&self, chat: &str, parent: &str, sender: &str, raw: &[u8]) -> Result<bool> {
+        if self.message_removed(chat, parent)? {
+            return Ok(false);
+        }
+        let known: Option<Vec<u8>> = self
+            .connection
+            .query_row(
+                "SELECT raw FROM hd_copies WHERE chat = ?1 AND parent = ?2 AND sender = ?3",
+                params![chat, parent, sender],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if known.as_deref() == Some(raw) {
+            return Ok(false);
+        }
+        self.connection.execute(
+            "INSERT OR REPLACE INTO hd_copies (chat, parent, sender, raw) VALUES (?1, ?2, ?3, ?4)",
+            params![chat, parent, sender, raw],
+        )?;
+        Ok(true)
+    }
+
+    /// The raw photo or video message of the HD copy of `parent`. Only the
+    /// sender of a photo or video can give it an HD copy.
+    pub fn hd_copy(&self, chat: &str, parent: &str) -> Result<Option<Vec<u8>>> {
+        self.connection
+            .query_row(
+                "SELECT c.raw FROM hd_copies c
+                 JOIN messages m ON m.chat = c.chat AND m.id = c.parent AND m.sender = c.sender
+                 WHERE c.chat = ?1 AND c.parent = ?2",
+                params![chat, parent],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
     /// Returns whether the photo's updated path was actually written.
     pub fn put_motion_path(&self, chat: &str, id: &str, path: Option<&Path>) -> Result<bool> {
         let Some(mut message) = self.message(chat, id)? else {
@@ -1823,6 +1883,7 @@ impl Archive {
                     ELSE MAX(CASE WHEN ephemeral_setting_timestamp > 100000000000 THEN ephemeral_setting_timestamp / 1000 ELSE ephemeral_setting_timestamp END, (SELECT CASE WHEN ephemeral_setting_timestamp > 100000000000 THEN ephemeral_setting_timestamp / 1000 ELSE ephemeral_setting_timestamp END FROM chats WHERE id = ?1)) END,
                 notification_sound = COALESCE(notification_sound, (SELECT notification_sound FROM chats WHERE id = ?1)),
                 voice_speed = COALESCE(voice_speed, (SELECT voice_speed FROM chats WHERE id = ?1)),
+                auto_download = COALESCE(auto_download, (SELECT auto_download FROM chats WHERE id = ?1)),
                 history_start = MAX(history_start, COALESCE((SELECT history_start FROM chats WHERE id = ?1), 0))
              WHERE id = ?4 AND EXISTS(SELECT 1 FROM chats WHERE id = ?1)",
             params![lid_chat, pn, phone_chat, phone_chat],
@@ -2756,6 +2817,7 @@ impl Archive {
         for table in [
             "messages",
             "motion_clips",
+            "hd_copies",
             "group_receipts",
             "edit_ids",
             "polls",
@@ -3328,6 +3390,10 @@ impl Archive {
                 "DELETE FROM motion_clips WHERE chat = ?1 AND parent = ?2",
                 params![chat, id],
             )?;
+            batch.execute(
+                "DELETE FROM hd_copies WHERE chat = ?1 AND parent = ?2",
+                params![chat, id],
+            )?;
         }
         batch.commit()?;
         Ok(changed > 0)
@@ -3692,7 +3758,7 @@ impl Archive {
     /// Clears all archived data during unlinking.
     pub fn clear(&self) -> Result<()> {
         self.connection.execute_batch(
-            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM scheduled_messages; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
+            "DELETE FROM poll_history; DELETE FROM poll_votes; DELETE FROM polls; DELETE FROM group_receipts; DELETE FROM edit_ids; DELETE FROM messages; DELETE FROM stars; DELETE FROM motion_clips; DELETE FROM hd_copies; DELETE FROM statuses; DELETE FROM community_subgroups; DELETE FROM communities; DELETE FROM chats; DELETE FROM chat_removals; DELETE FROM message_removals; DELETE FROM pending_message_removals; DELETE FROM contacts; DELETE FROM meta; DELETE FROM lids; DELETE FROM drafts; DELETE FROM scheduled_messages; DELETE FROM local_chat_labels; DELETE FROM local_labels; DELETE FROM removed_recent_stickers; DELETE FROM favorite_stickers; DELETE FROM favorites; DELETE FROM favorite_changes;",
         )
     }
 }
@@ -5605,6 +5671,54 @@ pub(crate) mod tests {
         assert_eq!(left, 2);
     }
 
+    #[test]
+    fn only_the_sender_of_a_video_gives_it_an_hd_copy() {
+        let archive = Archive::in_memory().expect("archive");
+        let chat = "group@g.us";
+        archive.ensure_chat(chat, "Group").expect("chat");
+        let mut video = message(chat, "video", 100, false);
+        video.sender = "alice@s.whatsapp.net".into();
+        archive.insert_message(&video, None).expect("insert");
+        assert!(
+            archive
+                .put_hd_copy(chat, "video", "mallory@s.whatsapp.net", b"theirs")
+                .unwrap()
+        );
+        assert_eq!(archive.hd_copy(chat, "video").unwrap(), None);
+        assert!(
+            archive
+                .put_hd_copy(chat, "video", "alice@s.whatsapp.net", b"hers")
+                .unwrap()
+        );
+        assert_eq!(
+            archive.hd_copy(chat, "video").unwrap().as_deref(),
+            Some(&b"hers"[..])
+        );
+        // The same copy again, as history repeats it, is nothing new.
+        assert!(
+            !archive
+                .put_hd_copy(chat, "video", "alice@s.whatsapp.net", b"hers")
+                .unwrap()
+        );
+        // A copy that came first waits for its video, and leaves with it.
+        archive
+            .put_hd_copy(chat, "later", "alice@s.whatsapp.net", b"early")
+            .unwrap();
+        assert_eq!(archive.hd_copy(chat, "later").unwrap(), None);
+        video.id = "later".into();
+        archive.insert_message(&video, None).expect("insert");
+        assert_eq!(
+            archive.hd_copy(chat, "later").unwrap().as_deref(),
+            Some(&b"early"[..])
+        );
+        archive.delete_message(chat, "later").expect("delete");
+        let left: i64 = archive
+            .connection
+            .query_row("SELECT COUNT(*) FROM hd_copies", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(left, 2);
+    }
+
     fn furnished_chat(archive: &Archive, chat: &str, media: &Path) -> String {
         archive.ensure_chat(chat, "Somebody").expect("chat");
         archive
@@ -5632,6 +5746,9 @@ pub(crate) mod tests {
         archive
             .put_motion_clip(chat, "absent", chat, b"clip")
             .expect("motion clip");
+        archive
+            .put_hd_copy(chat, "absent", chat, b"copy")
+            .expect("HD copy");
         archive.set_unread(chat, 3).expect("unread");
         archive
             .connection
@@ -5757,9 +5874,10 @@ pub(crate) mod tests {
     }
 
     /// Every table keyed by chat besides `chats` itself.
-    const CHAT_TABLES: [&str; 9] = [
+    const CHAT_TABLES: [&str; 10] = [
         "messages",
         "motion_clips",
+        "hd_copies",
         "group_receipts",
         "polls",
         "poll_history",
@@ -6147,6 +6265,17 @@ pub(crate) mod tests {
         );
         archive.set_notification_sound(id, None).unwrap();
         assert_eq!(archive.chat(id).unwrap().unwrap().notification_sound, None);
+    }
+
+    #[test]
+    fn a_chat_keeps_its_own_download_choice() {
+        let archive = Archive::in_memory().unwrap();
+        let id = "1@s.whatsapp.net";
+        archive.ensure_chat(id, "Ada").unwrap();
+        for choice in [None, Some(true), Some(false), None] {
+            archive.set_auto_download(id, choice).unwrap();
+            assert_eq!(archive.chat(id).unwrap().unwrap().auto_download, choice);
+        }
     }
 
     #[test]

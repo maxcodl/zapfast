@@ -2835,6 +2835,7 @@ fn context_menu(app: &mut App, ui: &mut fastframe_ui::MenuUi<'_>, chat: &Chat) {
     }
     sound_menu(app, ui, chat);
     voice_speed_menu(app, ui, chat);
+    auto_download_menu(app, ui, chat);
     labels::chat_menu(app, ui, chat);
     let lock_label = if chat.locked {
         crate::i18n::gettext(locale, "Unlock chat")
@@ -2987,6 +2988,34 @@ fn mute_menu(app: &mut App, ui: &mut fastframe_ui::MenuUi<'_>, chat: &Chat, now:
         for (label, until) in &options {
             if super::menu::item(ui, None, label.as_ref()) {
                 app.actions.push(Action::SetMuted(chat.id.clone(), *until));
+                ui.close();
+            }
+        }
+    });
+}
+
+/// Whether this chat's files download by themselves, overriding Settings.
+fn auto_download_menu(app: &mut App, ui: &mut fastframe_ui::MenuUi<'_>, chat: &Chat) {
+    let gettext = |text| crate::i18n::gettext(app.locale, text);
+    let setting = if app.account().settings.auto_download {
+        gettext("on")
+    } else {
+        gettext("off")
+    };
+    let options = [
+        (None, gettext("Default ({})").replace("{}", &setting)),
+        (Some(true), gettext("Always").into_owned()),
+        (Some(false), gettext("Never").into_owned()),
+    ];
+    let label = gettext("Automatic downloads");
+    super::menu::submenu(ui, Icon::Download, &label, |ui| {
+        for (choice, label) in &options {
+            let checked = chat.auto_download == *choice;
+            if super::menu::item(ui, checked.then_some(Icon::Check), label) {
+                app.actions.push(Action::SetChatAutoDownload {
+                    chat: chat.id.clone(),
+                    choice: *choice,
+                });
                 ui.close();
             }
         }

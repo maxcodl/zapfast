@@ -352,6 +352,9 @@ pub struct Chat {
     pub unread_mention: Option<String>,
     /// This chat's own voice message speed; `None` follows Settings.
     pub voice_speed: Option<f32>,
+    /// Whether this chat's files download without a click; `None` follows
+    /// Settings.
+    pub auto_download: Option<bool>,
     /// Parent WhatsApp Community JID when this group belongs to a community.
     pub parent_group_jid: Option<ChatId>,
     /// Whether this JID is a WhatsApp Community parent shell itself.
@@ -445,6 +448,7 @@ impl Chat {
             notification_sound: None,
             unread_mention: None,
             voice_speed: None,
+            auto_download: None,
             parent_group_jid: None,
             is_parent_group: false,
             is_default_sub_group: false,
@@ -3813,6 +3817,12 @@ pub enum Action {
     /// Keeps archived chats archived when a new message comes, or not.
     SetKeepChatsArchived(bool),
     SetKeepDeleted(bool),
+    /// Whether a chat's files download without a click; `None` follows
+    /// Settings.
+    SetChatAutoDownload {
+        chat: ChatId,
+        choice: Option<bool>,
+    },
     /// Downloads a listed picture or video that came into view.
     FetchShared {
         chat: ChatId,

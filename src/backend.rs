@@ -373,6 +373,11 @@ pub enum Command {
         chat: ChatId,
         message: String,
     },
+    /// Whether a chat's files download without a click.
+    SetChatAutoDownload {
+        chat: ChatId,
+        choice: Option<bool>,
+    },
     /// Downloads a file nobody clicked, when its turn comes: a few at a time,
     /// and never by asking the phone to send it again.
     DownloadInBackground {

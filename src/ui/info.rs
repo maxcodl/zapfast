@@ -1796,7 +1796,7 @@ pub(super) fn media_cell(
                 .circle_filled(disc.center(), 15.0, Color32::from_black_alpha(140));
             theme::paint_spinner(ui, disc, 16.0, Color32::WHITE);
         }
-        if media.is_some_and(crate::app::waits_to_download) && app.may_fetch_shared() {
+        if media.is_some_and(crate::app::waits_to_download) && app.may_fetch_shared(&message.chat) {
             app.actions.push(Action::FetchShared {
                 chat: message.chat.clone(),
                 message: message.id.clone(),

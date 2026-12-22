@@ -399,6 +399,14 @@ searched and zoomed (Ctrl with the wheel). Office files show their text, lists,
 tables, pictures and sheets, not their exact page layout: the button at the top
 right opens any of them in another app. Everything is read on your computer.
 
+Right-click a chat or group in the list and pick **Automatic downloads** to
+choose **Always** or **Never** for it, whatever Settings say. The choice stays on
+this computer.
+
+A photo or video sent in HD downloads in HD, and in standard quality when the HD
+copy cannot be had. A JPEG you send goes out as the file it is; other pictures
+become high-quality JPEGs at their full size.
+
 A document shows its name on up to two lines, so files whose long names start
 alike can be told apart. A name longer than that is cut at the end of the
 second line; point at the document to see it whole.

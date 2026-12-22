@@ -1499,6 +1499,7 @@ pub async fn run(
         stars_recovering: false,
         downloads: HashSet::new(),
         status_downloads: HashSet::new(),
+        hd_upgrades: HashSet::new(),
         read_sync: ReadSync::default(),
         favorite_chats: Default::default(),
         poll_decrypting: 0,
@@ -2190,6 +2191,9 @@ struct Worker {
     stars_recovering: bool,
     /// Active attachment downloads by chat, message id, and carousel card.
     downloads: HashSet<(ChatId, String, Option<usize>)>,
+    /// Photos and videos whose HD copy arrived while their standard copy was
+    /// downloading: they are downloaded again, in HD, once that ends.
+    hd_upgrades: HashSet<(ChatId, String)>,
     /// Status pictures downloading now, by status id.
     status_downloads: HashSet<String>,
     /// Serial forward in flight. The next send waits for the running one.
@@ -2340,10 +2344,12 @@ struct ParsedChat {
     poll_updates: Vec<HistoryPollUpdate>,
     reactions: Vec<HistoryReaction>,
     clips: Vec<HistoryClip>,
+    hd_copies: Vec<HistoryClip>,
     pins: Vec<HistoryPin>,
 }
 
-/// A motion photo's clip from history, filed for its photo.
+/// A motion photo's clip, or the HD copy of a photo or video, from history,
+/// filed for the message it belongs to.
 struct HistoryClip {
     parent: String,
     sender: Option<String>,
@@ -6218,6 +6224,10 @@ impl Worker {
             self.file_motion_clip(&chat, &parent, &sender, &clip);
             return;
         }
+        if let Some((parent, copy)) = hd_media(base) {
+            self.file_hd_copy(&chat, &parent, &sender, &copy);
+            return;
+        }
         let Some(mut content) = classify(message) else {
             return;
         };
@@ -7688,6 +7698,17 @@ impl Worker {
                 }
                 self.revoke_here(&id, &revoked);
             }
+            for copy in chat.hd_copies {
+                let sender = if copy.from_me {
+                    self.me()
+                } else {
+                    copy.sender
+                        .as_deref()
+                        .map(|sender| self.canonical_str(sender))
+                        .unwrap_or_else(|| id.clone())
+                };
+                self.file_hd_copy(&id, &copy.parent, &sender, &copy.raw);
+            }
             for clip in chat.clips {
                 let sender = if clip.from_me {
                     self.me()
@@ -8572,13 +8593,15 @@ impl Worker {
                 chat,
                 message,
             } => self.download_media(chat, message, card, manual),
+            Command::SetChatAutoDownload { chat, choice } => {
+                if let Err(error) = self.archive.set_auto_download(&chat, choice) {
+                    log::warn!("could not store a chat's download choice: {error}");
+                }
+                self.emit_chat(&chat);
+            }
             Command::PumpBackground => self.pump_background(),
             Command::DownloadInBackground { chat, message } => {
-                let key = (chat, message);
-                if !self.background_waiting.contains(&key) {
-                    self.background_waiting.push_back(key);
-                }
-                self.pump_background();
+                self.download_in_background(chat, message);
             }
             Command::FetchAvatar { id, full, force } => self.fetch_avatar(id, full, force),
             Command::LoadChatMedia { chat, around } => self.emit_chat_media(chat, around),
@@ -11638,8 +11661,15 @@ impl Worker {
         self.download_media(chat, id, None, false);
     }
 
-    /// Downloads an attachment. A `manual` one, asked for by the reader, has
-    /// no size limit; every download's deadline grows with its size.
+    /// Downloads a file nobody clicked once its turn comes.
+    fn download_in_background(&mut self, chat: ChatId, id: String) {
+        let key = (chat, id);
+        if !self.background_waiting.contains(&key) {
+            self.background_waiting.push_back(key);
+        }
+        self.pump_background();
+    }
+
     /// Starts waiting background downloads, [`BACKGROUND_DOWNLOADS`] at a
     /// time. They wait while there is no connection.
     fn pump_background(&mut self) {
@@ -11652,7 +11682,14 @@ impl Worker {
             if !wanted
                 .as_ref()
                 .and_then(|message| message.content.media())
-                .is_some_and(|media| media.path.is_none())
+                .is_some_and(|media| match &media.path {
+                    None => true,
+                    // Here in standard quality, with an HD copy to fetch.
+                    Some(path) => {
+                        !is_hd_path(path)
+                            && matches!(self.archive.hd_copy(&key.0, &key.1), Ok(Some(_)))
+                    }
+                })
                 || self
                     .downloads
                     .contains(&(key.0.clone(), key.1.clone(), None))
@@ -11664,6 +11701,8 @@ impl Worker {
         }
     }
 
+    /// Downloads an attachment. A `manual` one, asked for by the reader, has
+    /// no size limit; every download's deadline grows with its size.
     fn download_media(&mut self, chat: ChatId, id: String, card: Option<usize>, manual: bool) {
         if !self.downloads.insert((chat.clone(), id.clone(), card)) {
             // A click while only the picker is fetching it: the picker's
@@ -11717,6 +11756,15 @@ impl Worker {
                 return;
             }
         };
+        // The HD copy of a photo or video is what is downloaded when there is
+        // one; the standard copy stays the fallback if that fails.
+        let hd = card
+            .is_none()
+            .then(|| self.archive.hd_copy(&chat, &id).ok().flatten())
+            .flatten()
+            .and_then(|raw| wa::Message::decode_from_slice(&raw).ok())
+            .and_then(|copy| hd_downloadable(&base, &copy))
+            .filter(|(copy, _)| manual || !attachment_is_too_large(copy.file_length()));
         let (downloadable, mime, file_name): (Box<dyn Downloadable>, String, Option<String>) =
             if let Some(image) = base.image_message.as_option() {
                 (
@@ -11777,7 +11825,10 @@ impl Worker {
         } else {
             ATTACHMENT_DOWNLOAD_LIMIT
         };
-        let deadline = attachment_deadline(downloadable.file_length());
+        let mut deadline = attachment_deadline(downloadable.file_length());
+        if let Some((copy, _)) = &hd {
+            deadline += attachment_deadline(copy.file_length());
+        }
         // Keep metadata needed for one media re-upload request and retry.
         let media_key = base
             .image_message
@@ -11895,6 +11946,36 @@ impl Worker {
             let path = named
                 .unwrap_or_else(|| media_path(&dir, &chat, &cache_id, &mime, file_name.as_deref()));
             let result = with_attachment_deadline(deadline, async {
+                if let Some((copy, mime)) = &hd {
+                    let hd_path =
+                        media_path(&dir, &chat, &format!("{cache_id}{HD_SUFFIX}"), mime, None);
+                    match fetch_attachment(
+                        &client,
+                        &**copy,
+                        &dir,
+                        &hd_path,
+                        limit,
+                        false,
+                        None,
+                        progress.clone(),
+                    )
+                    .await
+                    {
+                        Ok(hd_path) => {
+                            // The standard copy it replaces is no longer shown.
+                            // One in the reader's own folder is theirs to keep.
+                            if path != hd_path && !own_folder {
+                                let _ = tokio::fs::remove_file(&path).await;
+                            }
+                            return Ok(hd_path);
+                        }
+                        Err(error) => {
+                            log::info!(
+                                "an HD copy did not download ({error}); using the standard one"
+                            );
+                        }
+                    }
+                }
                 match fetch_attachment(
                     &client,
                     &*downloadable,
@@ -11959,6 +12040,37 @@ impl Worker {
             Ok(true) => self.emit_message(chat, parent),
             Ok(false) => {}
             Err(error) => log::warn!("could not store a motion clip: {error}"),
+        }
+    }
+
+    /// Keeps the HD copy of a photo or video, which may not be here yet. One
+    /// already downloaded in standard quality, or on its way, is downloaded
+    /// again in HD; one not downloaded yet waits to be asked for as before.
+    fn file_hd_copy(&mut self, chat: &str, parent: &str, sender: &str, copy: &[u8]) {
+        match self.archive.put_hd_copy(chat, parent, sender, copy) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                log::warn!("could not store an HD copy: {error}");
+                return;
+            }
+        }
+        if self
+            .downloads
+            .contains(&(chat.to_owned(), parent.to_owned(), None))
+        {
+            self.hd_upgrades
+                .insert((chat.to_owned(), parent.to_owned()));
+            return;
+        }
+        let downloaded = self
+            .archive
+            .message(chat, parent)
+            .ok()
+            .flatten()
+            .and_then(|row| row.content.media().and_then(|media| media.path.clone()));
+        if downloaded.is_some_and(|path| !is_hd_path(&path)) {
+            self.download_in_background(chat.to_owned(), parent.to_owned());
         }
     }
 
@@ -12078,6 +12190,9 @@ impl Worker {
         // The next one starts through a command below, not from here, where
         // a run of instant failures would nest.
         let background = self.background_running.remove(&key);
+        // Its HD copy arrived while the standard one was on its way.
+        let upgrade = (card.is_none() && self.hd_upgrades.remove(&key) && result.is_ok())
+            .then(|| key.clone());
         let for_picker = self.sticker_downloads.remove(&key);
         let clicked = self.sticker_clicked.remove(&key);
         let retried = self.sticker_retried.remove(&key);
@@ -12129,6 +12244,9 @@ impl Worker {
             // The next missing ones take the freed places.
             self.fetch_missing_stickers();
             self.picker_sticker_settled(result_ok);
+        }
+        if let Some((chat, id)) = upgrade {
+            self.download_in_background(chat, id);
         }
     }
 
@@ -15116,6 +15234,93 @@ fn hd_copy(base: &wa::Message) -> bool {
         )
 }
 
+/// What the cached file of an HD copy is named after, beside its message id.
+/// It survives [`sanitize`] unchanged, so [`is_hd_path`] finds it again.
+const HD_SUFFIX: &str = "_hd";
+
+/// Whether `path` is where an HD copy was downloaded to.
+fn is_hd_path(path: &Path) -> bool {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.ends_with(HD_SUFFIX))
+}
+
+/// The id of the photo or video an HD copy belongs to, and the copy as a bare
+/// photo or video message: what a later download needs and nothing else.
+/// `None` for an HEVC copy, which is not decoded here, so the standard copy
+/// stays the one that plays.
+fn hd_media(base: &wa::Message) -> Option<(String, Vec<u8>)> {
+    use wa::context_info::PairedMediaType;
+    use wa::message_association::AssociationType;
+    if !hd_copy(base) {
+        return None;
+    }
+    let child = base
+        .associated_child_message
+        .as_option()?
+        .message
+        .as_option()?;
+    let association = |message: &wa::Message| {
+        message
+            .message_context_info
+            .as_option()?
+            .message_association
+            .as_option()
+            .cloned()
+    };
+    let hevc = [base, child].into_iter().any(|message| {
+        association(message).and_then(|association| association.association_type)
+            == Some(AssociationType::HEVC_VIDEO_DUAL_UPLOAD)
+    }) || child
+        .video_message
+        .as_option()
+        .and_then(|video| video.context_info.as_option())
+        .and_then(|context| context.paired_media_type)
+        == Some(PairedMediaType::HEVC_VIDEO_CHILD);
+    if hevc {
+        return None;
+    }
+    let parent = [base, child].into_iter().find_map(|message| {
+        association(message)?
+            .parent_message_key
+            .as_option()?
+            .id
+            .clone()
+            .filter(|id| !id.is_empty())
+    })?;
+    let mut copy = wa::Message::default();
+    if let Some(image) = child.image_message.as_option() {
+        copy.image_message = MessageField::some(image.clone());
+    } else {
+        let video = child.video_message.as_option()?;
+        copy.video_message = MessageField::some(video.clone());
+    }
+    Some((parent, copy.encode_to_vec()))
+}
+
+/// The HD `copy` of the photo or video in `base` as something to download,
+/// with its type. `None` unless both are photos or both are videos.
+fn hd_downloadable(
+    base: &wa::Message,
+    copy: &wa::Message,
+) -> Option<(Box<dyn Downloadable>, String)> {
+    if let (Some(_), Some(image)) = (
+        base.image_message.as_option(),
+        copy.image_message.as_option(),
+    ) {
+        let mime = image.mimetype.clone().unwrap_or_default();
+        return Some((Box::new(image.clone()), mime));
+    }
+    if let (Some(_), Some(video)) = (
+        base.video_message.as_option(),
+        copy.video_message.as_option(),
+    ) {
+        let mime = video.mimetype.clone().unwrap_or_default();
+        return Some((Box::new(video.clone()), mime));
+    }
+    None
+}
+
 /// The id of the photo a motion photo's clip belongs to, and the clip as a
 /// bare video message: what a later download needs and nothing else.
 fn motion_clip(base: &wa::Message) -> Option<(String, Vec<u8>)> {
@@ -15497,7 +15702,7 @@ async fn prepare_media(
         let jpeg = if mime == "image/jpeg" {
             bytes
         } else {
-            encode_jpeg(&decoded, 88)?
+            encode_jpeg(&decoded, 95)?
         };
         let thumbnail = thumbnail_jpeg(&decoded);
         let upload = upload_media(client, jpeg.clone(), MediaType::Image, uploading).await?;
@@ -16202,6 +16407,7 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
     let mut poll_updates = Vec::new();
     let mut reactions = Vec::new();
     let mut clips = Vec::new();
+    let mut hd_copies = Vec::new();
     let mut pins = Vec::new();
     let mut newest = 0;
     for entry in &conversation.messages {
@@ -16431,6 +16637,15 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
             });
             continue;
         }
+        if let Some((parent, raw)) = hd_media(base) {
+            hd_copies.push(HistoryClip {
+                parent,
+                sender,
+                from_me,
+                raw,
+            });
+            continue;
+        }
         let content = match classify(message) {
             Some(content) => Some(content),
             // A placeholder the opened edit replaces.
@@ -16603,6 +16818,7 @@ fn parse_conversation(conversation: wa::Conversation) -> ParsedChat {
         messages,
         revoked,
         clips,
+        hd_copies,
         poll_updates,
         reactions,
         pins,
@@ -19194,6 +19410,161 @@ mod tests {
             classify(&copy(None, false)),
             Some(Content::Unsupported { .. })
         ));
+    }
+
+    /// The HD copy of a photo or video as it arrives beside the standard one.
+    fn hd_copy_of(
+        parent: Option<&str>,
+        association_type: wa::message_association::AssociationType,
+        video: bool,
+    ) -> wa::Message {
+        let mut proto = wa::Message::default();
+        proto.associated_child_message = MessageField::some({
+            let mut proto = wa::message::FutureProofMessage::default();
+            proto.message = MessageField::some({
+                let mut proto = wa::Message::default();
+                if video {
+                    proto.video_message = MessageField::some({
+                        let mut proto = wa::message::VideoMessage::default();
+                        proto.mimetype = Some("video/mp4".into());
+                        proto.file_length = Some(9_000_000);
+                        proto
+                    });
+                } else {
+                    proto.image_message = MessageField::some({
+                        let mut proto = wa::message::ImageMessage::default();
+                        proto.mimetype = Some("image/jpeg".into());
+                        proto
+                    });
+                }
+                proto
+            });
+            proto
+        });
+        proto.message_context_info = MessageField::some({
+            let mut proto = wa::MessageContextInfo::default();
+            proto.message_association = MessageField::some({
+                let mut proto = wa::MessageAssociation::default();
+                proto.association_type = Some(association_type);
+                if let Some(parent) = parent {
+                    proto.parent_message_key = MessageField::some({
+                        let mut proto = wa::MessageKey::default();
+                        proto.id = Some(parent.into());
+                        proto
+                    });
+                }
+                proto
+            });
+            proto
+        });
+        proto
+    }
+
+    #[test]
+    fn an_hd_copy_is_kept_for_the_photo_or_video_it_belongs_to() {
+        use wa::message_association::AssociationType;
+        let video = hd_copy_of(Some("clip"), AssociationType::HD_VIDEO_DUAL_UPLOAD, true);
+        let (parent, raw) = hd_media(&video).expect("an HD video");
+        assert_eq!(parent, "clip");
+        // Only the video itself is kept: what a download needs.
+        let kept = wa::Message::decode_from_slice(&raw).expect("decodes");
+        assert_eq!(
+            kept.video_message
+                .as_option()
+                .and_then(|video| video.file_length),
+            Some(9_000_000)
+        );
+        assert!(!kept.message_context_info.is_set());
+        let photo = hd_copy_of(Some("photo"), AssociationType::HD_IMAGE_DUAL_UPLOAD, false);
+        let (parent, raw) = hd_media(&photo).expect("an HD photo");
+        assert_eq!(parent, "photo");
+        let kept_photo = wa::Message::decode_from_slice(&raw).expect("decodes");
+        assert!(kept_photo.image_message.is_set());
+        // Without the id of its standard copy there is nothing to attach it to.
+        assert_eq!(
+            hd_media(&hd_copy_of(
+                None,
+                AssociationType::HD_VIDEO_DUAL_UPLOAD,
+                true
+            )),
+            None
+        );
+        // An HEVC copy is not played here, so the standard copy stays.
+        assert_eq!(
+            hd_media(&hd_copy_of(
+                Some("clip"),
+                AssociationType::HEVC_VIDEO_DUAL_UPLOAD,
+                true
+            )),
+            None
+        );
+        // Neither is shown as a message of its own.
+        assert_eq!(classify(&video), None);
+
+        // A copy replaces only media of its own kind.
+        let standard = |video: bool| {
+            let mut proto = wa::Message::default();
+            if video {
+                proto.video_message = MessageField::some(wa::message::VideoMessage::default());
+            } else {
+                proto.image_message = MessageField::some(wa::message::ImageMessage::default());
+            }
+            proto
+        };
+        let (copy, mime) = hd_downloadable(&standard(true), &kept).expect("video for video");
+        assert_eq!(mime, "video/mp4");
+        assert_eq!(copy.file_length(), Some(9_000_000));
+        assert!(hd_downloadable(&standard(false), &kept).is_none());
+        assert!(hd_downloadable(&standard(false), &kept_photo).is_some());
+        assert!(hd_downloadable(&standard(true), &kept_photo).is_none());
+
+        let dir = Path::new("/cache");
+        let hd = media_path(
+            dir,
+            "1@s.whatsapp.net",
+            &format!("ABC{HD_SUFFIX}"),
+            "video/mp4",
+            None,
+        );
+        assert!(is_hd_path(&hd));
+        assert!(!is_hd_path(&media_path(
+            dir,
+            "1@s.whatsapp.net",
+            "ABC",
+            "video/mp4",
+            None
+        )));
+    }
+
+    #[tokio::test]
+    async fn an_hd_copy_arriving_mid_download_is_fetched_once_that_ends() {
+        use wa::message_association::AssociationType;
+        let (mut worker, _events, _, _) = receipt_tests::worker();
+        let chat = "1@s.whatsapp.net";
+        let (parent, raw) = hd_media(&hd_copy_of(
+            Some("clip"),
+            AssociationType::HD_VIDEO_DUAL_UPLOAD,
+            true,
+        ))
+        .expect("an HD video");
+        // Nothing is downloading: the copy is kept and nothing else happens.
+        worker.file_hd_copy(chat, &parent, chat, &raw);
+        assert!(worker.hd_upgrades.is_empty());
+        assert!(worker.downloads.is_empty());
+        // The standard copy is on its way when a newer HD copy arrives.
+        worker
+            .downloads
+            .insert((chat.to_owned(), parent.clone(), None));
+        worker.file_hd_copy(chat, &parent, chat, b"newer");
+        assert!(
+            worker
+                .hd_upgrades
+                .contains(&(chat.to_owned(), parent.clone()))
+        );
+        // The same copy again, as history repeats it, asks for nothing more.
+        worker.hd_upgrades.clear();
+        worker.file_hd_copy(chat, &parent, chat, b"newer");
+        assert!(worker.hd_upgrades.is_empty());
     }
 
     #[tokio::test]
@@ -23111,6 +23482,7 @@ mod receipt_tests {
             stars_recovering: false,
             downloads: HashSet::new(),
             status_downloads: HashSet::new(),
+            hd_upgrades: HashSet::new(),
             read_sync: ReadSync::default(),
             favorite_chats: Default::default(),
             poll_decrypting: 0,
@@ -29324,6 +29696,7 @@ mod chat_removal_tests {
                     .collect(),
                 revoked: Vec::new(),
                 clips: Vec::new(),
+                hd_copies: Vec::new(),
                 poll_updates: Vec::new(),
                 reactions: Vec::new(),
                 pins: Vec::new(),

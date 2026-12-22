@@ -4846,7 +4846,7 @@ impl App {
                     self.maybe_notify(&chat, &message);
                 }
                 // `self` is the account it came to, on screen or not.
-                if self.account().settings.auto_download
+                if self.auto_download_in(&chat)
                     && message.content.media().is_some_and(waits_to_download)
                 {
                     self.backend.send(Command::DownloadInBackground {
@@ -6815,11 +6815,19 @@ impl App {
         }
     }
 
+    /// Whether a chat's files download without a click: its own choice, else
+    /// Settings.
+    pub fn auto_download_in(&self, chat: &str) -> bool {
+        self.chat(chat)
+            .and_then(|chat| chat.auto_download)
+            .unwrap_or(self.account().settings.auto_download)
+    }
+
     /// Whether a listed picture in view may start downloading: automatic
     /// downloads are on, and few enough of the list's are under way.
-    pub fn may_fetch_shared(&self) -> bool {
+    pub fn may_fetch_shared(&self, chat: &str) -> bool {
         const AT_ONCE: usize = 3;
-        self.account().settings.auto_download
+        self.auto_download_in(chat)
             && self.is_connected()
             && [&self.info_media, &self.all_media.listing]
                 .into_iter()
@@ -11367,13 +11375,20 @@ impl App {
             }
             Action::FetchShared { chat, message } => {
                 // Every tile in view asked in one frame; the first few go.
-                if self.may_fetch_shared() {
+                if self.may_fetch_shared(&chat) {
                     self.for_listed_media(&chat, &message, None, |media| {
                         media.state = MediaState::Downloading;
                     });
                     self.backend
                         .send(Command::DownloadInBackground { chat, message });
                 }
+            }
+            Action::SetChatAutoDownload { chat, choice } => {
+                if let Some(chat) = self.chats.iter_mut().find(|row| row.id == chat) {
+                    chat.auto_download = choice;
+                }
+                self.backend
+                    .send(Command::SetChatAutoDownload { chat, choice });
             }
             Action::SetKeepDeleted(keep) => {
                 self.settings.keep_deleted = keep;
@@ -14730,13 +14745,22 @@ mod tests {
 
     #[test]
     fn a_file_downloads_as_it_arrives_only_while_downloads_are_automatic() {
-        for on in [true, false] {
+        // Settings, then the chat's own choice, which wins.
+        for (setting, own) in [
+            (true, None),
+            (false, None),
+            (true, Some(false)),
+            (false, Some(true)),
+        ] {
+            let on = own.unwrap_or(setting);
             let mut app = app();
             let chat = "1@s.whatsapp.net";
-            app.chats.push(Chat::new(chat.into(), "Ada".into()));
+            let mut ada = Chat::new(chat.into(), "Ada".into());
+            ada.auto_download = own;
+            app.chats.push(ada);
             let (backend, mut commands, events) = Backend::recording_with_events();
             app.backend = backend;
-            app.account_mut().settings.auto_download = on;
+            app.account_mut().settings.auto_download = setting;
             let mut photo = message(chat, "photo", crate::util::now());
             photo.content = Content::Document {
                 media: Media {
