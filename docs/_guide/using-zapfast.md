@@ -848,7 +848,7 @@ between the chat list, Settings, and the wallpaper picker. Forward repeats a
 step until you visit something new. The buttons do nothing while a dialog,
 menu, or other overlay is open; close it first, with Escape or its own button.
 
-Sending while reading older messages keeps your place. Use the
+Sending takes you to the newest message, however far up you were. Use the
 newest-message button or `End` to return to the latest message when you are
 ready. After you send, the chat moves to the top of the chat list, and the list
 follows it there when it was already at or near the top. Scrolled further down,

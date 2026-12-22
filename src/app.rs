@@ -7430,12 +7430,17 @@ impl App {
             .is_some_and(|(selected, _)| selected == chat)
     }
 
-    /// Keeps following outgoing messages only when the reader was already at
-    /// the newest edge. Sending from older history must not lose their place.
-    fn follow_outgoing(&mut self) {
+    /// Takes the view to the newest message of the chat just sent to, when it
+    /// is the open one, however far up the reader was. The message itself
+    /// lands later and is followed from there (`Event::Messages`). Forced, so
+    /// a message bubble's retained keyboard focus does not win over it.
+    fn follow_outgoing(&mut self, chat: &str) {
         self.follow_sent_chat();
-        if self.at_bottom {
+        if self.open_chat.as_deref() == Some(chat) {
+            // A jump still loading its message would pull the view back.
+            self.scroll_anchor = None;
             self.scroll_to_bottom = true;
+            self.scroll_to_bottom_forced = true;
         }
     }
 
@@ -7457,13 +7462,13 @@ impl App {
         longitude: f64,
         quoting: Option<crate::model::ReplyTarget>,
     ) {
+        self.follow_outgoing(&chat);
         self.backend.send(Command::SendLocation {
             chat,
             latitude,
             longitude,
             quoting,
         });
-        self.follow_outgoing();
     }
 
     /// Dispatches composed text with its explicit quote target and restores it on refusal.
@@ -7518,6 +7523,7 @@ impl App {
         }
         // The text is on its way, so there is nothing left to restore.
         self.store_draft(&chat, "");
+        self.follow_outgoing(&chat);
         self.backend.send(Command::SendText {
             chat,
             text,
@@ -7525,7 +7531,6 @@ impl App {
             mentions,
             preview,
         });
-        self.follow_outgoing();
     }
 
     /// Snapshots selected mentions before the view queues an attachment send.
@@ -7762,7 +7767,7 @@ impl App {
         }
         // Everything staged has gone, so nothing is remembered about it.
         self.forget_unstaged_pictures();
-        self.follow_outgoing();
+        self.follow_outgoing(&chat);
     }
 
     #[allow(dead_code)]
@@ -7784,6 +7789,7 @@ impl App {
             )
             .replace("{}", &paths.len().to_string()),
         );
+        self.follow_outgoing(&chat);
         self.backend.send(Command::SendFiles {
             chat,
             paths,
@@ -7793,7 +7799,6 @@ impl App {
             mentions: Vec::new(),
             quoting: None,
         });
-        self.follow_outgoing();
     }
 
     fn tick(&mut self, ctx: &egui::Context) {
@@ -8622,13 +8627,13 @@ impl App {
             } => {
                 if self.link.is_connected() && self.chat(&chat).is_some_and(|chat| chat.can_send())
                 {
+                    self.follow_outgoing(&chat);
                     self.backend.send(Command::ReplyInteractive {
                         chat,
                         message,
                         button,
                         choice,
                     });
-                    self.follow_outgoing();
                 }
             }
             Action::CreatePoll { chat, draft } => {
@@ -8636,8 +8641,8 @@ impl App {
                     match draft.validated() {
                         Ok(draft) => {
                             self.poll_creating = true;
+                            self.follow_outgoing(&chat);
                             self.backend.send(Command::CreatePoll { chat, draft });
-                            self.follow_sent_chat();
                         }
                         Err(error) => self.toast_error(error.said(self.locale)),
                     }
@@ -9239,12 +9244,16 @@ impl App {
                     return;
                 }
                 let to_chats = std::mem::take(&mut self.forward_recipients);
+                // Only a copy sent to the open chat moves its view.
+                match self.open_chat.clone() {
+                    Some(open) if to_chats.contains(&open) => self.follow_outgoing(&open),
+                    _ => self.follow_sent_chat(),
+                }
                 self.backend.send(Command::Forward {
                     from_chat: chat,
                     messages,
                     to_chats,
                 });
-                self.follow_sent_chat();
                 self.dialog = None;
                 self.forward_search.clear();
                 self.forward_reviewing = false;
@@ -9907,6 +9916,9 @@ impl App {
                 if let Some(draft) = self.sticker_draft.take() {
                     let chat = if send { self.open_chat.clone() } else { None };
                     let quoting = chat.as_ref().and(self.reply_to.clone());
+                    if let Some(chat) = &chat {
+                        self.follow_outgoing(chat);
+                    }
                     self.backend.send(Command::MakeSticker {
                         source: draft.source,
                         crop: draft.crop,
@@ -9934,8 +9946,8 @@ impl App {
                         self.locale,
                         "Sending the sticker pack…",
                     ));
+                    self.follow_outgoing(&chat);
                     self.backend.send(Command::SendStickerPack { chat, dir });
-                    self.follow_sent_chat();
                 }
             }
             Action::SetStickerPack {
@@ -9952,12 +9964,12 @@ impl App {
             Action::SendSticker(path) => {
                 if let Some(chat) = self.open_chat.clone() {
                     let quoting = self.reply_to.take();
+                    self.follow_outgoing(&chat);
                     self.backend.send(Command::SendSticker {
                         chat,
                         path,
                         quoting,
                     });
-                    self.follow_outgoing();
                     self.refocus_composer(ctx);
                 }
             }
@@ -9999,9 +10011,9 @@ impl App {
                 if let Some(chat) = self.open_chat.clone() {
                     self.toast(crate::i18n::gettext(self.locale, "Sending GIF…"));
                     let quoting = self.reply_to.take();
+                    self.follow_outgoing(&chat);
                     self.backend.send(Command::SendGif { chat, gif, quoting });
                     self.picker = None;
-                    self.follow_outgoing();
                     self.refocus_composer(ctx);
                 }
             }
@@ -12651,12 +12663,12 @@ impl App {
                     return;
                 };
                 let quoting = self.reply_to.take();
+                self.follow_outgoing(&chat);
                 self.backend.send(Command::SendVoice {
                     chat,
                     samples,
                     quoting,
                 });
-                self.follow_outgoing();
             }
             return;
         };
@@ -12680,12 +12692,12 @@ impl App {
                     return;
                 }
                 let quoting = self.reply_to.take();
+                self.follow_outgoing(&chat);
                 self.backend.send(Command::SendVoice {
                     chat,
                     samples,
                     quoting,
                 });
-                self.follow_sent_chat();
             }
             Err(error) => self.recording_failed(&error),
         }
@@ -23931,9 +23943,10 @@ mod tests {
         assert!(error_toasts(&app)[1].contains("not connected"));
     }
 
-    /// Checks that sending a quoted reply preserves the loaded transcript rather than dropping older rows.
+    /// Sending a quoted reply from older history takes the view to the newest
+    /// message, and still sends the quote.
     #[test]
-    fn sending_a_reply_keeps_older_messages_in_view() {
+    fn sending_a_reply_scrolls_to_the_newest_message() {
         let mut app = app();
         let (backend, mut commands) = Backend::recording();
         app.backend = backend;
@@ -23951,7 +23964,11 @@ mod tests {
             &egui::Context::default(),
         );
 
-        assert!(!app.scroll_to_bottom, "the older position stays selected");
+        assert!(app.scroll_to_bottom, "sending goes to the newest message");
+        assert!(
+            app.scroll_to_bottom_forced,
+            "a bubble's retained focus does not hold the view back"
+        );
         assert!(!app.at_bottom, "sending does not pretend the view moved");
         assert!(
             std::iter::from_fn(|| commands.try_recv().ok()).any(|command| matches!(
@@ -23976,6 +23993,61 @@ mod tests {
             "a reader at the newest edge keeps following outgoing messages"
         );
         assert!(app.at_bottom);
+    }
+
+    /// An incoming message, or a page of older history, leaves a reader who
+    /// is higher up where they are.
+    #[test]
+    fn arriving_messages_do_not_scroll_a_reader_higher_up() {
+        let mut app = app();
+        let (backend, _commands, events) = Backend::recording_with_events();
+        app.backend = backend;
+        let chat = "fixture@s.whatsapp.net";
+        app.chats.push(Chat::new(chat.into(), "Fixture".into()));
+        app.open_chat = Some(chat.into());
+        app.conversations
+            .entry(chat.into())
+            .or_default()
+            .merge(vec![message(chat, "first", 100)], false);
+        app.at_bottom = false;
+        app.scroll_to_bottom = false;
+        for (id, timestamp, older) in [("newer", 200, false), ("older", 50, true)] {
+            events
+                .send(Event::Messages {
+                    chat: chat.into(),
+                    messages: vec![message(chat, id, timestamp)],
+                    older,
+                    complete: false,
+                })
+                .unwrap();
+            app.handle_events();
+            assert!(app.conversations[chat].message(id).is_some());
+            assert!(!app.scroll_to_bottom && !app.scroll_to_bottom_forced);
+        }
+    }
+
+    /// Forwarding moves the open chat's view only when that chat gets a copy.
+    #[test]
+    fn forwarding_scrolls_only_when_the_open_chat_receives_it() {
+        let mut app = app();
+        let (backend, _commands) = Backend::recording();
+        app.backend = backend;
+        let (open, other) = ("open@s.whatsapp.net", "other@s.whatsapp.net");
+        for id in [open, other] {
+            app.chats.push(Chat::new(id.into(), id.into()));
+        }
+        app.open_chat = Some(open.into());
+        for (to, scrolls) in [(other, false), (open, true)] {
+            app.scroll_to_bottom = false;
+            app.at_bottom = false;
+            app.dialog = Some(Dialog::Forward {
+                chat: open.into(),
+                messages: vec!["message".into()],
+            });
+            app.forward_recipients = vec![to.into()];
+            app.apply(Action::ConfirmForward, &egui::Context::default());
+            assert_eq!(app.scroll_to_bottom, scrolls, "forwarded to {to}");
+        }
     }
 
     const PREVIEW_CHAT: &str = "fixture@s.whatsapp.net";

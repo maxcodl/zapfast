@@ -22797,6 +22797,50 @@ mod tests {
         assert!(app.at_bottom);
     }
 
+    /// Sending from far up the history shows the sent message, which the
+    /// worker files only some frames after the send.
+    #[test]
+    fn sending_from_older_history_lands_on_the_sent_message() {
+        let (mut app, ctx, chat, events) = typing_long_chat();
+        app.scroll_to_bottom = false;
+        let rows = app.conversations[&chat].messages.len();
+        let middle = app.conversations[&chat].messages[rows / 2].id.clone();
+        app.scroll_anchor = Some(middle);
+        settle_key_scroll(&mut app, &ctx);
+        assert!(!app.at_bottom, "the reader is up in the history");
+        let (before, _) = scroll_metrics(&ctx, &chat);
+        app.actions.push(crate::model::Action::SendText {
+            chat: chat.clone(),
+            text: "Sent from above".into(),
+            quoting: None,
+        });
+        settle_key_scroll(&mut app, &ctx);
+        assert!(app.at_bottom, "the view goes to the end at once");
+        events
+            .send(crate::backend::Event::Messages {
+                chat: chat.clone(),
+                messages: vec![message(
+                    &chat,
+                    "sent-from-above",
+                    true,
+                    crate::util::now() + 1,
+                    Content::text("Sent\nfrom\nabove"),
+                )],
+                older: false,
+                complete: true,
+            })
+            .unwrap();
+        settle_key_scroll(&mut app, &ctx);
+        let (after, _) = scroll_metrics(&ctx, &chat);
+        assert!(after > before, "the view moved down ({before} -> {after})");
+        assert!(app.at_bottom);
+        assert!(!return_to_bottom_shown(&mut app, &ctx));
+        assert!(
+            (offset_after_the_button(&mut app, &ctx, &chat) - after).abs() < 0.5,
+            "as far as the return-to-bottom button goes"
+        );
+    }
+
     /// G18: the wheel still scrolls away from the end after End; the keys'
     /// jump to the end does not hold the view there against the pointer.
     #[test]
