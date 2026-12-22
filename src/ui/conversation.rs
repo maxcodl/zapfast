@@ -4843,48 +4843,78 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     }
     // Show a return-to-bottom button while reading older messages.
     if !at_bottom {
-        let rect = output.inner_rect;
-        let center = pos2(rect.right() - 34.0, rect.bottom() - 34.0);
-        let button = Rect::from_center_size(center, Vec2::splat(40.0));
-        let mut child = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(button)
-                .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
-        );
-        let unread = app.chat(&chat.id).map_or(0, |chat| chat.unread);
+        return_button(app, ui, &chat.id, output.inner_rect);
+    }
+}
+
+/// The button back to the newest message, in the corner of the message view
+/// it floats over. With unread messages it widens to the left to hold their
+/// count.
+fn return_button(app: &mut App, ui: &mut egui::Ui, chat: &str, view: Rect) {
+    const HEIGHT: f32 = 40.0;
+    let palette = app.palette;
+    let unread = app.chat(chat).map_or(0, |chat| chat.unread);
+    let id = egui::Id::unique(("return-to-bottom", chat));
+    let count_room = if unread > 0 {
+        widgets::badge_width(ui, unread) + 8.0
+    } else {
+        0.0
+    };
+    let widened = crate::motion::glide(ui.ctx(), id.with("width"), count_room);
+    let corner = view.right_bottom() - vec2(14.0, 14.0);
+    let pill = Rect::from_min_max(corner - vec2(HEIGHT + widened, HEIGHT), corner);
+    let radius = CornerRadius::from(HEIGHT / 2.0);
+    let label = crate::i18n::gettext(app.locale, "Newest message");
+    let response = theme::pressable(ui, |ui| {
+        let response = ui.interact(pill, id, Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label.as_ref())
+        });
         // It floats over the messages: a soft shadow lifts it off them.
-        child.painter().add(
+        ui.painter().add(
             egui::epaint::Shadow {
                 offset: [0, 3],
                 blur: 10,
                 spread: 0,
                 color: palette.lift_shadow(),
             }
-            .as_shape(button, CornerRadius::same(20)),
+            .as_shape(pill, radius),
         );
-        if theme::circle_button(
-            &mut child,
+        let fill = if response.hovered() {
+            palette.surface_hover
+        } else {
+            palette.overlay
+        };
+        ui.painter().rect_filled(pill, radius, fill);
+        let arrow = Rect::from_min_max(corner - Vec2::splat(HEIGHT), corner);
+        theme::paint_icon(
+            ui,
             Icon::ArrowDown,
-            40.0,
-            palette.overlay,
-            palette.surface_hover,
+            arrow,
+            HEIGHT * theme::CIRCLE_ICON,
             palette.text,
-            crate::i18n::gettext(app.locale, "Newest message").as_ref(),
-        )
-        .clicked()
-        {
-            app.actions.push(Action::ScrollToBottom);
-        }
+        );
         if unread > 0 {
+            // Uncovered as the pill widens over it.
+            let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(pill));
+            inside.set_clip_rect(ui.clip_rect().intersect(pill));
             widgets::badge(
-                ui,
+                &inside,
                 &palette,
-                egui::Id::unique(("return-unread", &chat.id)),
-                pos2(center.x + 14.0, center.y - 16.0),
+                egui::Id::unique(("return-unread", chat)),
+                pos2(corner.x - HEIGHT - 6.0, pill.center().y),
                 unread,
                 false,
             );
         }
+        response
+    });
+    theme::reveal_focus(&response);
+    theme::focus_outline_on_fill(ui, id, pill, HEIGHT / 2.0, palette.overlay);
+    #[cfg(any(test, feature = "demo"))]
+    super::focus::name_button(ui.ctx(), &label, id);
+    if response.on_hover_text(label.as_ref()).clicked() {
+        app.actions.push(Action::ScrollToBottom);
     }
 }
 

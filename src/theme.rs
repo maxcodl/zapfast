@@ -1004,7 +1004,7 @@ const PRESSED: f32 = 0.95;
 
 /// Draws a button that shrinks around its centre while the pointer holds it.
 /// Only what it painted moves: its place, its click area and its id stay.
-fn pressable(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> Response) -> Response {
+pub fn pressable(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> Response) -> Response {
     let layer = ui.layer_id();
     let next = |ui: &egui::Ui| {
         ui.ctx().graphics(|graphics| {
@@ -1229,7 +1229,7 @@ pub fn focus_outline(ui: &egui::Ui, id: egui::Id, rect: egui::Rect, radius: f32)
     focus_outline_on_fill(ui, id, rect, radius, Color32::TRANSPARENT);
 }
 
-fn focus_outline_on_fill(
+pub fn focus_outline_on_fill(
     ui: &egui::Ui,
     id: egui::Id,
     rect: egui::Rect,

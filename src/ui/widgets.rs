@@ -542,6 +542,16 @@ pub fn badge(
     width
 }
 
+/// How wide [`badge`] is once it rests on `count`.
+pub fn badge_width(ui: &Ui, count: u32) -> f32 {
+    let number = ui.painter().layout_no_wrap(
+        badge_label(count),
+        theme::semibold(11.0),
+        Color32::PLACEHOLDER,
+    );
+    (number.size().x + 12.0).max(BADGE)
+}
+
 /// The most a badge counts to: past it every number reads "99+".
 const COUNTED: u32 = 100;
 
