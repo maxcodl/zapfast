@@ -625,6 +625,9 @@ async fn request_reupload(
     Err(answer)
 }
 
+/// Downloads nobody clicked that run at once.
+const BACKGROUND_DOWNLOADS: usize = 3;
+
 /// Whether the phone putting a file back could mend a download's `error`.
 fn reupload_may_help(error: &str, manual: bool) -> bool {
     ["403", "404", "410"]
@@ -1481,6 +1484,8 @@ pub async fn run(
         sticker_download_failed: HashSet::new(),
         sticker_resume: false,
         sticker_clicked: HashSet::new(),
+        background_waiting: VecDeque::new(),
+        background_running: HashSet::new(),
         sticker_retried: HashSet::new(),
         sticker_arrivals: 0,
         favorites_pushing: false,
@@ -1634,6 +1639,7 @@ pub async fn run(
                 worker.expire_older_requests();
                 worker.retry_avatars();
                 worker.pump_group_info();
+                worker.pump_background();
                 worker.pump_favorite_stickers();
                 worker.resume_sticker_fetches();
                 worker.pump_read_sync();
@@ -2156,6 +2162,9 @@ struct Worker {
     /// Chat stickers clicked while a picker download of theirs was in
     /// flight, downloaded again, re-upload and all, if that one fails.
     sticker_clicked: HashSet<(ChatId, String)>,
+    /// Files to download without a click, oldest first, and those under way.
+    background_waiting: VecDeque<(ChatId, String)>,
+    background_running: HashSet<(ChatId, String)>,
     /// Those clicked stickers downloading again; one that arrives refreshes
     /// the picker's shelves, as a picker download would.
     sticker_retried: HashSet<(ChatId, String)>,
@@ -5547,6 +5556,8 @@ impl Worker {
         self.edits.clear();
         self.sticker_download_failed.clear();
         self.sticker_clicked.clear();
+        self.background_waiting.clear();
+        self.background_running.clear();
         self.sticker_retried.clear();
         self.sticker_arrivals = 0;
         self.stop_bot().await;
@@ -8561,6 +8572,14 @@ impl Worker {
                 chat,
                 message,
             } => self.download_media(chat, message, card, manual),
+            Command::PumpBackground => self.pump_background(),
+            Command::DownloadInBackground { chat, message } => {
+                let key = (chat, message);
+                if !self.background_waiting.contains(&key) {
+                    self.background_waiting.push_back(key);
+                }
+                self.pump_background();
+            }
             Command::FetchAvatar { id, full, force } => self.fetch_avatar(id, full, force),
             Command::LoadChatMedia { chat, around } => self.emit_chat_media(chat, around),
             Command::EditText {
@@ -11621,6 +11640,30 @@ impl Worker {
 
     /// Downloads an attachment. A `manual` one, asked for by the reader, has
     /// no size limit; every download's deadline grows with its size.
+    /// Starts waiting background downloads, [`BACKGROUND_DOWNLOADS`] at a
+    /// time. They wait while there is no connection.
+    fn pump_background(&mut self) {
+        while self.client.is_some() && self.background_running.len() < BACKGROUND_DOWNLOADS {
+            let Some(key) = self.background_waiting.pop_front() else {
+                return;
+            };
+            // Fetched, deleted or started by its chat meanwhile.
+            let wanted = self.archive.message(&key.0, &key.1).ok().flatten();
+            if !wanted
+                .as_ref()
+                .and_then(|message| message.content.media())
+                .is_some_and(|media| media.path.is_none())
+                || self
+                    .downloads
+                    .contains(&(key.0.clone(), key.1.clone(), None))
+            {
+                continue;
+            }
+            self.background_running.insert(key.clone());
+            self.download_media(key.0, key.1, None, false);
+        }
+    }
+
     fn download_media(&mut self, chat: ChatId, id: String, card: Option<usize>, manual: bool) {
         if !self.downloads.insert((chat.clone(), id.clone(), card)) {
             // A click while only the picker is fetching it: the picker's
@@ -11761,7 +11804,10 @@ impl Worker {
         // A sticker only the picker wanted is not worth a re-upload request:
         // the picker fetches in the background, and each request counts
         // toward the server's rate limit (#405). A click on its bubble asks.
-        let reupload = !self.sticker_downloads.contains(&(chat.clone(), id.clone()));
+        // Nor does a background download: only the reader asks the phone.
+        let key = (chat.clone(), id.clone());
+        let reupload =
+            !self.sticker_downloads.contains(&key) && !self.background_running.contains(&key);
         let jid = Self::jid_of(&chat);
         let row = self.archive.message(&chat, &id).ok().flatten();
         let is_from_me = row.as_ref().is_some_and(|row| row.from_me);
@@ -12029,6 +12075,9 @@ impl Worker {
     ) {
         self.downloads.remove(&(chat.clone(), id.clone(), card));
         let key = (chat.clone(), id.clone());
+        // The next one starts through a command below, not from here, where
+        // a run of instant failures would nest.
+        let background = self.background_running.remove(&key);
         let for_picker = self.sticker_downloads.remove(&key);
         let clicked = self.sticker_clicked.remove(&key);
         let retried = self.sticker_retried.remove(&key);
@@ -12070,6 +12119,9 @@ impl Worker {
             message: id,
             result,
         });
+        if background && !self.background_waiting.is_empty() {
+            let _ = self.commands.send(Command::PumpBackground);
+        }
         if retried && !for_picker && result_ok {
             self.emit_stickers();
         }
@@ -23044,6 +23096,8 @@ mod receipt_tests {
             sticker_download_failed: HashSet::new(),
             sticker_resume: false,
             sticker_clicked: HashSet::new(),
+            background_waiting: VecDeque::new(),
+            background_running: HashSet::new(),
             sticker_retried: HashSet::new(),
             sticker_arrivals: 0,
             favorites_pushing: false,
@@ -29952,6 +30006,27 @@ mod missing_attachment_tests {
             events
                 .try_iter()
                 .any(|event| matches!(event, Event::MessageUpdated(_)))
+        );
+    }
+
+    #[tokio::test]
+    async fn background_downloads_wait_for_a_connection_without_failing() {
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        for _ in 0..2 {
+            worker
+                .handle_command(Command::DownloadInBackground {
+                    chat: "chat".into(),
+                    message: "file".into(),
+                })
+                .await;
+        }
+        assert_eq!(worker.background_waiting.len(), 1, "asked for once");
+        assert!(worker.background_running.is_empty());
+        assert!(
+            !events
+                .try_iter()
+                .any(|event| matches!(event, Event::Media { .. })),
+            "nothing is reported as failed"
         );
     }
 

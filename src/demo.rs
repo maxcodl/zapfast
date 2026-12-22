@@ -26318,8 +26318,38 @@ mod tests {
     /// The media window lists what every chat shared. Drawing and scrolling
     /// it asks WhatsApp for nothing; a click opens the picture over it.
     #[test]
+    fn tiles_in_view_download_a_few_at_a_time_when_downloads_are_automatic() {
+        let mut app = app();
+        app.account_mut().settings.auto_download = true;
+        let (backend, mut commands) = crate::backend::Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("all-media"));
+        let listing = app.all_media.listing.as_mut().expect("listed");
+        assert!(listing.media.len() > 3);
+        for row in &mut listing.media {
+            let media = row.content.media_at_mut(None).expect("a file");
+            media.path = None;
+            media.state = crate::model::MediaState::Idle;
+        }
+        for _ in 0..4 {
+            frame_sized(&mut app, &ctx, 1180.0, Vec::new());
+        }
+        let asked: std::collections::HashSet<String> =
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter_map(|command| match command {
+                    crate::backend::Command::DownloadInBackground { message, .. } => Some(message),
+                    _ => None,
+                })
+                .collect();
+        assert!((1..=3).contains(&asked.len()), "asked for {}", asked.len());
+    }
+
+    #[test]
     fn the_media_window_asks_for_nothing_until_a_tile_is_clicked() {
         let mut app = app();
+        app.account_mut().settings.auto_download = false;
         let (backend, mut commands) = crate::backend::Backend::recording();
         app.backend = backend;
         let ctx = egui::Context::default();
@@ -26343,7 +26373,13 @@ mod tests {
         }
         let asked = |commands: &mut tokio::sync::mpsc::UnboundedReceiver<_>| {
             std::iter::from_fn(|| commands.try_recv().ok())
-                .filter(|command| matches!(command, crate::backend::Command::Download { .. }))
+                .filter(|command| {
+                    matches!(
+                        command,
+                        crate::backend::Command::Download { .. }
+                            | crate::backend::Command::DownloadInBackground { .. }
+                    )
+                })
                 .count()
         };
         // The chat under the window downloads its own bubbles as ever; what

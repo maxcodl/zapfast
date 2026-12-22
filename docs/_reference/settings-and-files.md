@@ -175,8 +175,9 @@ name or description, in the interface language or in English.
 
 - **Enter sends**: when off, Enter adds a line and `Ctrl+Enter` (Command+Enter
   on macOS) sends.
-- **Download files automatically**: attachments up to 64 MiB download as they
-  come into view. When off, click one to download it. Visible stickers still
+- **Download files automatically**: on by default. Attachments up to 64 MiB
+  download as they arrive, in every chat, and older ones as they come into view
+  in a chat, a profile or the media window, three at a time. When off, click one to download it. Visible stickers still
   download automatically. Larger attachments download only when clicked.
 - **Fetch older history**: off by default, and set for
   each number. When on, ZapFast asks the phone for older messages without you

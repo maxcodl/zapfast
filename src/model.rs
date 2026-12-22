@@ -3813,6 +3813,11 @@ pub enum Action {
     /// Keeps archived chats archived when a new message comes, or not.
     SetKeepChatsArchived(bool),
     SetKeepDeleted(bool),
+    /// Downloads a listed picture or video that came into view.
+    FetchShared {
+        chat: ChatId,
+        message: String,
+    },
     /// Reads a downloaded document in the app, or opens it in its own app
     /// when it is not one ZapFast reads.
     ViewDocument {

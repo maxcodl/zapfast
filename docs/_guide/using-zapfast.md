@@ -403,8 +403,8 @@ A document shows its name on up to two lines, so files whose long names start
 alike can be told apart. A name longer than that is cut at the end of the
 second line; point at the document to see it whole.
 
-Incoming attachments up to 64 MiB download when they enter view if automatic
-downloads are on, or on click. Visible stickers download automatically even
+Incoming attachments up to 64 MiB download as they arrive, and older ones when
+they enter view, if automatic downloads are on, or on click. Visible stickers download automatically even
 when that setting is off. Larger attachments never download on their own:
 click one, or choose **Download** in its right-click menu, and it downloads
 whatever its size. While it downloads, the ring over it fills as the file
@@ -1012,7 +1012,9 @@ documents, and the links shared in the chat, newest first: click a photo or a
 video to open it in the viewer, a document to go to its message, or a link to
 open it in the browser. Right-click a photo or a video for **Go to message**.
 Downloaded photos are drawn sharp; the others show WhatsApp's small preview
-until you click them, since looking through the list downloads nothing.
+until they are downloaded, by themselves as they come into view while automatic
+downloads are on, or when you click them. One WhatsApp no longer keeps stays
+small until you click it, which asks your phone for it.
 The button above your picture at the bottom of the left rail opens **Media from
 all chats**, the same three lists for every chat at once, with a search and an
 order. Locked chats and channels are left out.

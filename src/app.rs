@@ -4845,6 +4845,15 @@ impl App {
                 if notify {
                     self.maybe_notify(&chat, &message);
                 }
+                // `self` is the account it came to, on screen or not.
+                if self.account().settings.auto_download
+                    && message.content.media().is_some_and(waits_to_download)
+                {
+                    self.backend.send(Command::DownloadInBackground {
+                        chat,
+                        message: message.id.clone(),
+                    });
+                }
             }
             Event::Picked {
                 chat,
@@ -6804,6 +6813,23 @@ impl App {
                 change(media);
             }
         }
+    }
+
+    /// Whether a listed picture in view may start downloading: automatic
+    /// downloads are on, and few enough of the list's are under way.
+    pub fn may_fetch_shared(&self) -> bool {
+        const AT_ONCE: usize = 3;
+        self.account().settings.auto_download
+            && self.is_connected()
+            && [&self.info_media, &self.all_media.listing]
+                .into_iter()
+                .flatten()
+                .flat_map(|listing| &listing.media)
+                .filter_map(|row| row.content.media())
+                .filter(|media| media.state == MediaState::Downloading)
+                .take(AT_ONCE)
+                .count()
+                < AT_ONCE
     }
 
     /// The name a listed document was sent with, or nothing.
@@ -11339,6 +11365,16 @@ impl App {
                         .send(Command::SetDownloadFolder(folder.clone()));
                 }
             }
+            Action::FetchShared { chat, message } => {
+                // Every tile in view asked in one frame; the first few go.
+                if self.may_fetch_shared() {
+                    self.for_listed_media(&chat, &message, None, |media| {
+                        media.state = MediaState::Downloading;
+                    });
+                    self.backend
+                        .send(Command::DownloadInBackground { chat, message });
+                }
+            }
             Action::SetKeepDeleted(keep) => {
                 self.settings.keep_deleted = keep;
                 self.settings_dirty = true;
@@ -14252,6 +14288,12 @@ mod calls;
 pub use calls::CallPerson;
 mod scheduled;
 
+/// Whether a file may download without a click: not here, not under way,
+/// not failed, and not too large.
+pub(crate) fn waits_to_download(media: &Media) -> bool {
+    media.path.is_none() && media.state == MediaState::Idle && media.is_within_download_limit()
+}
+
 /// The composer characters in `start..end`, if the range is a real one.
 fn composer_char_range(text: &str, start: usize, end: usize) -> Option<String> {
     if start >= end {
@@ -14684,6 +14726,51 @@ mod tests {
             app.typing_in(chat).is_empty(),
             "the contact's message ended their typing state"
         );
+    }
+
+    #[test]
+    fn a_file_downloads_as_it_arrives_only_while_downloads_are_automatic() {
+        for on in [true, false] {
+            let mut app = app();
+            let chat = "1@s.whatsapp.net";
+            app.chats.push(Chat::new(chat.into(), "Ada".into()));
+            let (backend, mut commands, events) = Backend::recording_with_events();
+            app.backend = backend;
+            app.account_mut().settings.auto_download = on;
+            let mut photo = message(chat, "photo", crate::util::now());
+            photo.content = Content::Document {
+                media: Media {
+                    mime: "application/pdf".into(),
+                    size: 1000,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: None,
+                    state: MediaState::Idle,
+                },
+                file_name: "a.pdf".into(),
+                caption: None,
+                pages: None,
+            };
+            let words = message(chat, "words", crate::util::now());
+            for sent in [photo, words] {
+                events
+                    .send(Event::Incoming {
+                        chat: chat.into(),
+                        message: Box::new(sent),
+                        notify: false,
+                    })
+                    .unwrap();
+            }
+            app.handle_events();
+            let asked: Vec<String> = std::iter::from_fn(|| commands.try_recv().ok())
+                .filter_map(|command| match command {
+                    Command::DownloadInBackground { message, .. } => Some(message),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(asked, if on { vec!["photo".to_owned()] } else { vec![] });
+        }
     }
 
     /// In a group, one member's message ends only that member's typing.

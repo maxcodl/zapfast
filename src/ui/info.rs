@@ -1731,8 +1731,9 @@ fn media_grid(
 /// One square picture or video: its preview cropped to the square, with a
 /// play mark and the length on a video, and who sent it where `caption` says.
 /// Clicking it opens it in the viewer; its menu goes to the message, pushing
-/// `leave` to close what covers the chat. Drawing it downloads nothing: a fling
-/// through a long listing would otherwise ask WhatsApp for hundreds of files.
+/// `leave` to close what covers the chat. With automatic downloads on it
+/// fetches its file once in view, a few tiles at a time, so a fling through a
+/// long listing does not ask WhatsApp for hundreds.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn media_cell(
     app: &mut App,
@@ -1794,6 +1795,12 @@ pub(super) fn media_cell(
             ui.painter()
                 .circle_filled(disc.center(), 15.0, Color32::from_black_alpha(140));
             theme::paint_spinner(ui, disc, 16.0, Color32::WHITE);
+        }
+        if media.is_some_and(crate::app::waits_to_download) && app.may_fetch_shared() {
+            app.actions.push(Action::FetchShared {
+                chat: message.chat.clone(),
+                message: message.id.clone(),
+            });
         }
         if response.hovered() {
             ui.painter()

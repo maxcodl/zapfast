@@ -373,6 +373,14 @@ pub enum Command {
         chat: ChatId,
         message: String,
     },
+    /// Downloads a file nobody clicked, when its turn comes: a few at a time,
+    /// and never by asking the phone to send it again.
+    DownloadInBackground {
+        chat: ChatId,
+        message: String,
+    },
+    /// Starts the next waiting background download; the worker's own.
+    PumpBackground,
     /// Downloads a motion photo's clip.
     DownloadMotion {
         chat: ChatId,
