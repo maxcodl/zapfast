@@ -1067,6 +1067,9 @@ pub fn icon_button(
     }
 }
 
+/// A [`circle_button`]'s icon, as a share of its diameter.
+pub const CIRCLE_ICON: f32 = 0.46;
+
 /// Round filled icon button: fastframe-ui's button in its own colours,
 /// as round as it is tall, named for screen readers by its tooltip.
 pub fn circle_button(
@@ -1078,7 +1081,7 @@ pub fn circle_button(
     icon_color: Color32,
     tooltip: &str,
 ) -> Response {
-    let icon_size = diameter * 0.46;
+    let icon_size = diameter * CIRCLE_ICON;
     let button = 
         fastframe_ui::Button::icon_only(icon.image(icon_color, icon_size))
             .height(diameter)

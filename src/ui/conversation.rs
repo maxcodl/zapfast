@@ -2232,47 +2232,19 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 let ready = !app.composer.trim().is_empty()
                     || !app.pending.is_empty()
                     || (unsent_voice.is_some() && app.editing.is_none());
-                let (fill, hover, icon) = if ready {
-                    (palette.accent, palette.accent_hover, palette.on_accent)
-                } else {
-                    (palette.surface, palette.surface_hover, palette.dim)
-                };
+                // An empty composer changes the send button to record.
+                let records = !ready && app.editing.is_none();
                 if review_send.is_none() {
-                last_line(ui, line, |ui| if !ready && app.editing.is_none() {
-                    // An empty composer changes the send button to record.
-                    if theme::circle_button(
-                        ui,
-                        Icon::Mic,
-                        button_width,
-                        fill,
-                        hover,
-                        palette.secondary,
-                        crate::i18n::gettext(app.locale, "Record a voice message").as_ref(),
-                    )
-                    .tab_stop(Stop::Send)
-                    .clicked()
-                    {
-                        app.actions.push(Action::StartRecording);
-                    }
-                } else {
-                    let icon_kind = if app.editing.is_some() {
-                        Icon::Check
-                    } else {
-                        Icon::Send
-                    };
-                    if theme::circle_button(
-                        ui,
-                        icon_kind,
-                        button_width,
-                        fill,
-                        hover,
-                        icon,
-                        crate::i18n::gettext(app.locale, "Send").as_ref(),
-                    )
+                last_line(ui, line, |ui| {
+                    if send_button(app, ui, button_width, ready, records)
                         .tab_stop(Stop::Send)
                         .clicked()
                     {
-                        send_click = true;
+                        if records {
+                            app.actions.push(Action::StartRecording);
+                        } else {
+                            send_click = true;
+                        }
                     }
                 });
                 }
@@ -2441,6 +2413,77 @@ fn ink_middle(ui: &egui::Ui, line_height: f32) -> f32 {
 fn last_line<R>(ui: &mut egui::Ui, line: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.allocate_ui_with_layout(vec2(0.0, line), Layout::left_to_right(Align::Center), add)
         .inner
+}
+
+/// The composer's last button: the microphone while there is nothing to send,
+/// else Send (a check while editing). The two fade and scale into each other;
+/// what a click does, and the button's name, change at once.
+fn send_button(
+    app: &App,
+    ui: &mut egui::Ui,
+    diameter: f32,
+    ready: bool,
+    records: bool,
+) -> egui::Response {
+    let palette = app.palette;
+    let morph = |name: &str, on: bool| {
+        crate::motion::glide(
+            ui.ctx(),
+            egui::Id::unique(("composer-send", name)),
+            if on { 1.0 } else { 0.0 },
+        )
+    };
+    let (filled, sends) = (morph("fill", ready), morph("icon", !records));
+    let send = if app.editing.is_some() {
+        Icon::Check
+    } else {
+        Icon::Send
+    };
+    let send_color = if ready {
+        palette.on_accent
+    } else {
+        palette.dim
+    };
+    let (icon, color, label) = if records {
+        (
+            Icon::Mic,
+            palette.secondary,
+            crate::i18n::gettext(app.locale, "Record a voice message"),
+        )
+    } else {
+        (
+            send,
+            send_color,
+            crate::i18n::gettext(app.locale, "Send"),
+        )
+    };
+    let settled = sends == 0.0 || sends == 1.0;
+    let response = theme::circle_button(
+        ui,
+        icon,
+        diameter,
+        palette.surface.lerp_to_gamma(palette.accent, filled),
+        palette
+            .surface_hover
+            .lerp_to_gamma(palette.accent_hover, filled),
+        if settled { color } else { Color32::TRANSPARENT },
+        &label,
+    );
+    if !settled {
+        for (icon, color, shown) in [
+            (Icon::Mic, palette.secondary, 1.0 - sends),
+            (send, send_color, sends),
+        ] {
+            theme::paint_icon(
+                ui,
+                icon,
+                response.rect,
+                diameter * theme::CIRCLE_ICON * (0.6 + 0.4 * shown),
+                color.gamma_multiply(shown),
+            );
+        }
+    }
+    response
 }
 
 /// The rounded field that holds the composer's controls, or the recorder.
