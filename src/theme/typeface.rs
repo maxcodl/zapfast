@@ -2,7 +2,7 @@
 //! the bundled ones, popular ones installed on this computer, and font files
 //! the person imported.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -128,14 +128,15 @@ pub fn centre_capitals(fonts: &mut FontDefinitions) {
         };
         let bytes = (*data.font).as_ref();
         // The weights share one file, so its changed copy is shared too.
-        let file = bytes.as_ptr();
-        if !centred.contains_key(&file) {
-            let Some(bytes) = with_capitals_centred(bytes, data.index) else {
-                continue;
-            };
-            centred.insert(file, FontData::from_owned(bytes));
-        }
-        let mut face = centred[&file].clone();
+        let mut face = match centred.entry(bytes.as_ptr()) {
+            Entry::Occupied(copy) => copy.get().clone(),
+            Entry::Vacant(place) => {
+                let Some(bytes) = with_capitals_centred(bytes, data.index) else {
+                    continue;
+                };
+                place.insert(FontData::from_owned(bytes)).clone()
+            }
+        };
         face.index = data.index;
         face.tweak = data.tweak.clone();
         *data = Arc::new(face);

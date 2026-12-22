@@ -1826,6 +1826,8 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 vec2((ui.available_width() - beside).max(0.0), row_height),
                 Layout::left_to_right(Align::Max),
                 |ui| {
+                // The room after the last button counts too.
+                ui.set_min_width(ui.available_width());
                 // The buttons at the field's ends are centred in its rounding.
                 let end = ((line - TOOL_WIDTH) / 2.0).max(0.0);
                 ui.add_space(end);
