@@ -2230,6 +2230,9 @@ fn paint_row_head(
     } else if head.hovered {
         widgets::row_highlight(ui, palette, rect, palette.surface_hover);
     }
+    if head.hovered {
+        widgets::row_spotlight(ui, palette, rect);
+    }
     let avatar_rect = row_avatar(rect);
     widgets::paint_avatar(ui, palette, avatar_rect, head.title, head.id, head.picture);
     if head.disappearing {

@@ -1385,6 +1385,27 @@ pub fn row_highlight(ui: &Ui, palette: &Palette, rect: Rect, color: Color32) {
     highlight_card(ui, palette, rect.shrink2(vec2(8.0, 2.0)), color);
 }
 
+/// A soft light under the pointer on the hovered row's card. egui draws a
+/// frame whenever the pointer moves, so it asks for none.
+pub fn row_spotlight(ui: &Ui, palette: &Palette, rect: Rect) {
+    const RADIUS: f32 = 120.0;
+    const STEPS: u32 = 32;
+    let card = rect.shrink2(vec2(8.0, 2.0));
+    let Some(pointer) = ui.input(|input| input.pointer.hover_pos()) else {
+        return;
+    };
+    let mut light = egui::Mesh::default();
+    light.colored_vertex(pointer, palette.text.gamma_multiply(0.07));
+    for step in 0..STEPS {
+        let angle = std::f32::consts::TAU * step as f32 / STEPS as f32;
+        light.colored_vertex(pointer + RADIUS * Vec2::angled(angle), Color32::TRANSPARENT);
+        light.add_triangle(0, step + 1, (step + 1) % STEPS + 1);
+    }
+    ui.painter()
+        .with_clip_rect(ui.clip_rect().intersect(card))
+        .add(light);
+}
+
 /// The card `row_highlight` paints, over `card` itself: the rail's lit and
 /// hovered plates look as the selected and hovered chat rows do.
 pub fn highlight_card(ui: &Ui, palette: &Palette, card: Rect, color: Color32) {
