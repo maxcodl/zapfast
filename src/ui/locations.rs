@@ -36,6 +36,7 @@ pub fn send(app: &mut App, ui: &mut egui::Ui, chat: &str) {
     let hint = crate::i18n::gettext(app.locale, "Paste a map link or coordinates");
     ui.add(
         egui::TextEdit::singleline(&mut app.location_draft)
+            .align(egui::Align2::LEFT_CENTER)
             .id_salt("send-location")
             .hint_text(hint.as_ref())
             .char_limit(2048)

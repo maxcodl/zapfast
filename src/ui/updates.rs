@@ -1012,6 +1012,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui) {
                         }
                         ui.add(
                             egui::TextEdit::singleline(&mut app.status_caption)
+                                .align(egui::Align2::LEFT_CENTER)
                                 .hint_text(gettext(locale, "Caption").as_ref())
                                 .desired_width(ui.available_width()),
                         );

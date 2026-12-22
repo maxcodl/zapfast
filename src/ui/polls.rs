@@ -57,7 +57,7 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                 .char_limit(255)
                 .font(theme::regular(14.0))
                 .desired_width(f32::INFINITY)
-                .align(egui::Align2([question_align, egui::Align::TOP]))
+                .align(egui::Align2([question_align, egui::Align::Center]))
                 .layouter(&mut layouter),
         );
         ui.add_space(8.0);
@@ -98,7 +98,7 @@ pub fn create(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                                 .char_limit(100)
                                 .font(theme::regular(14.0))
                                 .desired_width(width)
-                                .align(egui::Align2([answer_align, egui::Align::TOP]))
+                                .align(egui::Align2([answer_align, egui::Align::Center]))
                                 .layouter(&mut answer_layouter),
                         );
                         if removable

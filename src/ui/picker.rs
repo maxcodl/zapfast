@@ -1133,6 +1133,7 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             .show(ui, |ui| {
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut app.settings.giphy_key)
+                        .align(egui::Align2::LEFT_CENTER)
                         .hint_text(
                             egui::RichText::new("GIPHY API key")
                                 .color(palette.dim)
@@ -1662,6 +1663,7 @@ fn tag_editor(
         }
         let field = ui.add(
             egui::TextEdit::singleline(&mut text)
+                .align(egui::Align2::LEFT_CENTER)
                 .id(egui::Id::unique("sticker-tags"))
                 .hint_text(gettext(locale, "Words or emojis, like: sad cat 😿"))
                 .font(theme::regular(14.0))
@@ -1773,6 +1775,7 @@ fn new_pack_row(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             .show(ui, |ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut app.sticker_pack_name)
+                        .align(egui::Align2::LEFT_CENTER)
                         .id(egui::Id::unique("sticker-pack-name"))
                         .hint_text(
                             egui::RichText::new(gettext(locale, "New pack…"))
@@ -1822,6 +1825,7 @@ fn import_row(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             .show(ui, |ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut app.sticker_link)
+                        .align(egui::Align2::LEFT_CENTER)
                         .id(egui::Id::unique("sticker-link"))
                         .hint_text(
                             egui::RichText::new(gettext(locale, "Paste a signal.art link"))

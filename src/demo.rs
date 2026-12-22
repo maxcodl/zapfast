@@ -26133,6 +26133,100 @@ mod tests {
         }
     }
 
+    /// Draws `page` as a display at `scale` shows it, and returns the last
+    /// frame's shapes.
+    fn page_at_scale(page: &str, scale: f32) -> (egui::Context, Vec<egui::epaint::ClippedShape>) {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some(page));
+        let mut shapes = Vec::new();
+        for _ in 0..8 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1180.0, 780.0),
+                )),
+                ..Default::default()
+            };
+            input
+                .viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(scale);
+            let mut output = ctx.run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                app.background_frame(&ctx);
+                app.frame_ui(ui);
+            });
+            output.textures_delta.clear();
+            shapes = output.shapes;
+        }
+        (ctx, shapes)
+    }
+
+    /// The field begins on a whole pixel, so its icons do not round off its
+    /// middle.
+    #[test]
+    fn the_composers_icons_paint_on_its_middle_at_a_fractional_scale() {
+        for page in ["chat", "staged"] {
+            let scale = 1.1;
+            let (ctx, shapes) = page_at_scale(page, scale);
+            let pill = ctx
+                .data(|data| {
+                    data.get_temp::<egui::Rect>(crate::ui::conversation::composer_pill_id())
+                })
+                .expect("the composer");
+            let icons: Vec<egui::Rect> = shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(shape) if shape.brush.is_some() => Some(shape.rect),
+                    _ => None,
+                })
+                .filter(|rect| pill.contains_rect(*rect) && rect.width() < 24.0)
+                .collect();
+            assert!(icons.len() >= 2, "{page}: {icons:?}");
+            for icon in icons {
+                let off = (icon.center().y - pill.center().y) * scale;
+                assert!(
+                    off.abs() < 0.3,
+                    "{page}: an icon is {off} px off the middle"
+                );
+            }
+        }
+    }
+
+    /// A one-line field is taller than its text, which stands in its middle.
+    #[test]
+    fn one_line_fields_centre_their_text() {
+        for (page, hint) in [
+            ("new-contact", "First name"),
+            ("phone", "15551234567"),
+            ("sticker-add", "Paste a signal.art link"),
+        ] {
+            let (_, shapes) = page_at_scale(page, 1.0);
+            let (top, bottom, text) = *painted_ink(&shapes, hint).last().expect("the hint");
+            let middle = (top + bottom) / 2.0;
+            let field = shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(shape) if shape.blur_width == 0.0 => Some(shape.rect),
+                    _ => None,
+                })
+                .filter(|rect| {
+                    rect.contains(egui::pos2(text.left() + 2.0, middle))
+                        && (36.0..=48.0).contains(&rect.height())
+                })
+                .min_by(|a, b| a.height().total_cmp(&b.height()))
+                .expect("the field");
+            // The ink reaches below the line for some of these letters.
+            assert!(
+                (middle - field.center().y).abs() <= 3.0,
+                "{page}: text at {middle} in {field:?}"
+            );
+        }
+    }
+
     /// Every painted copy of `needle` in `shapes`: its ink's top and bottom
     /// (the glyphs' own pixels, not the line box) and its galley's rect.
     fn painted_ink(
@@ -27004,6 +27098,11 @@ mod tests {
             let left = rect(Stop::Emoji).expect("emoji").center().x - pill.left();
             let right = pill.right() - last.center().x;
             assert!((left - right).abs() <= 1.0, "{draft:?}: {left} and {right}");
+            let inside = left - send.height() / 2.0;
+            assert!(
+                (inside - crate::ui::conversation::COMPOSER_END).abs() <= 1.0,
+                "{draft:?}: {inside} past the rounding's centre"
+            );
         }
     }
 

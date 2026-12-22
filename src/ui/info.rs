@@ -497,7 +497,7 @@ fn identity(app: &mut App, ui: &mut egui::Ui, shown: &Shown, overlay: bool) {
                                     .text_color(palette.text)
                                     .frame(Frame::NONE)
                                     .desired_width(108.0)
-                                    .align(egui::Align2([align, egui::Align::TOP]))
+                                    .align(egui::Align2([align, egui::Align::Center]))
                                     .layouter(&mut layouter),
                             )
                         });
@@ -2650,7 +2650,7 @@ fn group_name_field(app: &App, ui: &mut egui::Ui, draft: &mut String) -> Option<
                         // WhatsApp refuses longer names.
                         .char_limit(crate::model::GROUP_NAME_LIMIT)
                         .desired_width(width - 20.0)
-                        .align(egui::Align2([align, egui::Align::TOP]))
+                        .align(egui::Align2([align, egui::Align::Center]))
                         .layouter(&mut layouter),
                 )
             });

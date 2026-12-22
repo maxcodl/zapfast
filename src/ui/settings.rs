@@ -571,6 +571,7 @@ fn sections(app: &App) -> Vec<Section> {
             let mut code: String = ui.data_mut(|data| data.get_temp(code_id).unwrap_or_default());
             let response = ui.add(
                 egui::TextEdit::singleline(&mut code)
+                    .align(egui::Align2::LEFT_CENTER)
                     .font(theme::regular(13.0))
                     .text_color(palette.text)
                     .desired_width(MENU_WIDTH)
@@ -851,6 +852,7 @@ fn sections(app: &App) -> Vec<Section> {
             .unwrap_or_else(|| app.settings.proxy.clone());
         let response = ui.add(
             egui::TextEdit::singleline(&mut draft)
+                .align(egui::Align2::LEFT_CENTER)
                 .hint_text("socks5h://127.0.0.1:9050")
                 .font(theme::regular(13.0))
                 .text_color(palette.text)
@@ -879,6 +881,7 @@ fn sections(app: &App) -> Vec<Section> {
         move |ui, app| {
             let response = ui.add(
                 egui::TextEdit::singleline(&mut app.settings.giphy_key)
+                    .align(egui::Align2::LEFT_CENTER)
                     .font(theme::regular(13.0))
                     .text_color(palette.text)
                     .desired_width(MENU_WIDTH),
@@ -1141,6 +1144,7 @@ fn app_lock_form(ui: &mut egui::Ui, app: &mut App) {
         let response = ui.add_enabled(
             !busy,
             egui::TextEdit::singleline(text)
+                .align(egui::Align2::LEFT_CENTER)
                 .id(id)
                 .password(true)
                 .hint_text(hint)
@@ -2166,6 +2170,7 @@ fn profile_field(
     theme::text(ui, label, theme::medium(12.5), palette.secondary);
     let response = ui.add(
         egui::TextEdit::singleline(value)
+            .align(egui::Align2::LEFT_CENTER)
             .font(theme::regular(14.0))
             .text_color(palette.text)
             .char_limit(limit)

@@ -449,7 +449,7 @@ fn naming_details(app: &mut App, ui: &mut egui::Ui, draft: &Draft) -> bool {
                         .frame(Frame::NONE)
                         .char_limit(crate::model::GROUP_NAME_LIMIT)
                         .desired_width(width)
-                        .align(egui::Align2([align, egui::Align::TOP]))
+                        .align(egui::Align2([align, egui::Align::Center]))
                         .layouter(&mut layouter),
                 );
                 let (spot, _) = ui.allocate_exact_size(counter.size(), Sense::hover());

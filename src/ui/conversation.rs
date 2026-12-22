@@ -1599,7 +1599,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     left: 8,
                     right: 8,
                     top: 0,
-                    bottom: 8,
+                    bottom: COMPOSER_FOOT,
                 }),
         )
         .show(ui, |ui| {
@@ -1828,14 +1828,14 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 |ui| {
                 // The room after the last button counts too.
                 ui.set_min_width(ui.available_width());
-                // The buttons at the field's ends are centred in its rounding.
-                let end = ((line - TOOL_WIDTH) / 2.0).max(0.0);
+                // The buttons at the field's ends stand a little inside its rounding.
+                let end = ((line - TOOL_WIDTH) / 2.0).max(0.0) + COMPOSER_END;
                 ui.add_space(end);
                 if app.editing.is_none() {
                     let smile = last_line(ui, line, |ui| theme::icon_button(
                         ui,
                         Icon::Sticker,
-                        22.0,
+                        TOOL_ICON,
                         if app.picker.is_some() {
                             palette.accent
                         } else {
@@ -1869,11 +1869,13 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 // at fractional scales the glyphs round to the pixel grid off
                 // centre in it. Measured at this scale, snapped to a pixel.
                 let ink_middle = ink_middle(ui, line_height);
-                let top = fastframe_text::snap_to_pixels(
-                    row_height - line / 2.0 - (text_height - line_height) - ink_middle,
+                // The row itself can begin between two pixels.
+                let row_top = ui.max_rect().top();
+                let top = (fastframe_text::snap_to_pixels(
+                    row_top + row_height - line / 2.0 - (text_height - line_height) - ink_middle,
                     ui.ctx().pixels_per_point(),
-                )
-                .max(0.0);
+                ) - row_top)
+                    .max(0.0);
                 let bottom = (row_height - text_height - top).max(0.0);
                 Frame::new()
                     .fill(Color32::TRANSPARENT)
@@ -2206,7 +2208,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     let tools = last_line(ui, line, |ui| theme::icon_button(
                         ui,
                         Icon::Paperclip,
-                        22.0,
+                        TOOL_ICON,
                         if app.composer_tools_open {
                             palette.accent
                         } else {
@@ -2222,7 +2224,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     && last_line(ui, line, |ui| theme::icon_button(
                         ui,
                         Icon::Camera,
-                        22.0,
+                        TOOL_ICON,
                         palette.secondary,
                         palette.text,
                         &crate::i18n::gettext(app.locale, "Take photo"),
@@ -2332,6 +2334,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                     });
                 });
             }
+            stand_on_pixels(ui, pill.response.rect);
         });
     // A bottom panel is placed from last frame's height. When the composer
     // grows or shrinks, lay the frame out again so it never shows the field
@@ -2365,10 +2368,16 @@ const COMPOSER_INSET: i8 = 2;
 /// Space between the field and the round button beside it.
 pub(crate) const COMPOSER_GAP: f32 = 7.0;
 /// From the emoji button's edge to the text.
-pub(crate) const COMPOSER_TEXT_GAP: f32 = 6.0;
-/// Width of a button in the field: its 22-point icon and `icon_button`'s
+pub(crate) const COMPOSER_TEXT_GAP: f32 = 2.0;
+/// Width of a button in the field: its icon and `icon_button`'s
 /// padding.
-const TOOL_WIDTH: f32 = 34.0;
+const TOOL_WIDTH: f32 = TOOL_ICON + theme::ICON_BUTTON_PAD;
+/// The composer's icons: half the one-line field, so both land on whole
+/// pixels together and stay centred at fractional scales.
+const TOOL_ICON: f32 = 20.0;
+/// Room past the centre of the field's rounding, before its first button and
+/// after its last.
+pub(crate) const COMPOSER_END: f32 = 2.0;
 
 /// The round button beside a field whose lines are `line` tall: as tall as
 /// the field with one line in it.
@@ -2503,6 +2512,21 @@ fn send_button(
         }
     }
     response
+}
+
+/// Space between the composer and the window's bottom.
+const COMPOSER_FOOT: i8 = 8;
+
+/// Ends the composer so that its field `pill` stands on a whole pixel. The
+/// panel is placed from its bottom, so at a fractional scale the field began
+/// between two pixels and its icons rounded off its centre.
+fn stand_on_pixels(ui: &mut egui::Ui, pill: Rect) {
+    let scale = ui.ctx().pixels_per_point();
+    let panel_bottom = ui.max_rect().bottom() + f32::from(COMPOSER_FOOT);
+    let under = ui.min_rect().bottom() - pill.bottom() + f32::from(COMPOSER_FOOT);
+    let stands = ((panel_bottom - under) * scale + 0.01).floor() / scale;
+    let lift = (panel_bottom - under - stands).max(0.0);
+    ui.expand_to_include_y(ui.min_rect().bottom() + lift);
 }
 
 /// The rounded field that holds the composer's controls, or the recorder.
@@ -13203,6 +13227,7 @@ fn recording_strip(app: &mut App, ui: &mut egui::Ui) {
     if send.clicked() {
         app.actions.push(Action::SendRecording);
     }
+    stand_on_pixels(ui, pill.response.rect);
 }
 
 /// Where the recorder's waveform was drawn, for layout tests.

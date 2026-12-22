@@ -61,6 +61,7 @@ fn password(app: &mut App, ui: &mut egui::Ui) {
     let field = ui.add_enabled(
         !checking,
         egui::TextEdit::singleline(&mut app.app_lock.entry)
+            .align(egui::Align2::LEFT_CENTER)
             .id(id)
             .password(true)
             .hint_text(gettext(locale, "Password"))

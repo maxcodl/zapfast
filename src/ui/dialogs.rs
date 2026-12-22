@@ -384,6 +384,7 @@ fn unlock_locked_chats(app: &mut App, ui: &mut egui::Ui) {
     let local_code_hint = crate::i18n::gettext(app.locale, "Local code");
     let entry = ui.add(
         egui::TextEdit::singleline(&mut app.chat_lock_entry)
+            .align(egui::Align2::LEFT_CENTER)
             .id(entry_id)
             .password(true)
             .hint_text(local_code_hint)
@@ -396,6 +397,7 @@ fn unlock_locked_chats(app: &mut App, ui: &mut egui::Ui) {
         let confirm_code_hint = crate::i18n::gettext(app.locale, "Confirm code");
         ui.add(
             egui::TextEdit::singleline(&mut app.chat_lock_confirm)
+                .align(egui::Align2::LEFT_CENTER)
                 .id(confirm_id)
                 .password(true)
                 .hint_text(confirm_code_hint)
@@ -1480,6 +1482,7 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut draft.emojis)
+                    .align(egui::Align2::LEFT_CENTER)
                     .id(egui::Id::unique("sticker-maker-emojis"))
                     .hint_text(
                         egui::RichText::new(crate::i18n::gettext(
@@ -1951,6 +1954,7 @@ fn pair_with_phone(app: &mut App, ui: &mut egui::Ui) {
                 theme::text(ui, "+", theme::semibold(16.0), palette.secondary);
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut app.pair_phone)
+                        .align(egui::Align2::LEFT_CENTER)
                         .id(id)
                         .hint_text(
                             egui::RichText::new("15551234567")
@@ -2047,6 +2051,7 @@ fn new_contact(app: &mut App, ui: &mut egui::Ui) {
     macro_rules! edit {
         ($buffer:expr, $salt:literal, $hint:expr, $width:expr) => {
             egui::TextEdit::singleline($buffer)
+                .align(egui::Align2::LEFT_CENTER)
                 .id(egui::Id::unique($salt))
                 .hint_text(
                     egui::RichText::new($hint)
@@ -2100,7 +2105,7 @@ fn new_contact(app: &mut App, ui: &mut egui::Ui) {
                         first_name_hint.as_ref(),
                         half
                     )
-                    .align(egui::Align2([first_align, egui::Align::TOP]))
+                    .align(egui::Align2([first_align, egui::Align::Center]))
                     .layouter(&mut layouter),
                 )
             });
@@ -2112,7 +2117,7 @@ fn new_contact(app: &mut App, ui: &mut egui::Ui) {
                         surname_hint.as_ref(),
                         half
                     )
-                    .align(egui::Align2([last_align, egui::Align::TOP]))
+                    .align(egui::Align2([last_align, egui::Align::Center]))
                     .layouter(&mut layouter),
                 )
             });
