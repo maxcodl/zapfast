@@ -3,8 +3,13 @@ name: Windows build
 # This fork's own build: the tests and the app, side by side.
 on:
   push:
-    branches: [ui-tweaks]
+    branches: [ui-tweaks, ui-polish]
   workflow_dispatch:
+
+# A newer push to ui-polish replaces its build. ui-tweaks always finishes.
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/ui-polish' }}
 
 permissions:
   contents: read
@@ -19,6 +24,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      # Keeps the compiled dependencies between runs, even if a test fails.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: cargo fmt --check
       - run: cargo test --locked --all-features --no-fail-fast
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
@@ -26,9 +35,15 @@ jobs:
   app:
     runs-on: windows-latest
     timeout-minutes: 90
+    # ui-polish trades a larger, slightly slower app for a quicker build.
+    # ui-tweaks keeps the release settings from Cargo.toml.
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ github.ref == 'refs/heads/ui-tweaks' && 'thin' || 'off' }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ github.ref == 'refs/heads/ui-tweaks' && '1' || '16' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked --release
       - uses: actions/upload-artifact@v7
         with:
