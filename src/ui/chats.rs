@@ -1376,11 +1376,15 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
                 egui::style::ScrollAnimation::none(),
             );
         }
+        let mut places = RowPlaces::begin(app, ui, copy);
         for index in range {
             let chat = &app.chats[order[index]].clone();
+            let (down, shown) = places.place(ui.ctx(), &chat.id, index, row_height);
             // Key by chat so an open menu survives list reordering.
             let response = ui
-                .push_id(("chat", &chat.id), |ui| row(app, ui, chat))
+                .push_id(("chat", &chat.id), |ui| {
+                    crate::motion::drifting(ui, down, shown, |ui| row(app, ui, chat))
+                })
                 .inner;
             // Store the row rect for interaction tests.
             ui.ctx()
@@ -1392,6 +1396,9 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
             if response.clicked() && !app.show_archived {
                 app.actions.push(Action::KeepUnread(chat.id.clone()));
             }
+        }
+        if !copy {
+            places.keep(ui.ctx());
         }
     });
     if !copy {
@@ -1405,6 +1412,99 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
         data.insert_temp(list_offset_id(), output.state.clamped_offset().y);
         data.insert_temp(list_offset_id().with("id"), output.id);
     });
+}
+
+/// Rows that shift this far or less when the order changes glide there.
+const GLIDING_ROWS: usize = 3;
+
+/// Where the chat list's rows stood in the frame before, so that a change of
+/// order moves them there instead of swapping them at once. Only what is
+/// painted moves; a row is laid out and clicked at its new place. Places
+/// count along the list, so scrolling is no movement.
+#[derive(Clone, Default)]
+struct RowPlaces {
+    /// Which chats are listed: another filter or account is another list.
+    list: String,
+    pass: u64,
+    slots: std::collections::HashMap<crate::model::ChatId, usize>,
+    before: Option<std::sync::Arc<RowPlaces>>,
+}
+
+impl RowPlaces {
+    fn id() -> egui::Id {
+        egui::Id::unique("chat-row-places")
+    }
+
+    fn begin(app: &App, ui: &egui::Ui, copy: bool) -> Self {
+        let list = format!(
+            "{:?}",
+            (
+                &app.account().id,
+                app.chat_filter,
+                app.show_archived,
+                &app.label_filter
+            )
+        );
+        let pass = ui.ctx().cumulative_pass_nr();
+        // A row under the pointer must be the one it looks like.
+        let pointed = ui
+            .input(|input| input.pointer.hover_pos())
+            .is_some_and(|at| ui.clip_rect().contains(at));
+        let before = ui
+            .ctx()
+            .data(|data| data.get_temp::<std::sync::Arc<Self>>(Self::id()))
+            .filter(|before| {
+                !copy
+                    && !pointed
+                    && !app.syncing
+                    && before.list == list
+                    && pass <= before.pass + 1
+            });
+        Self {
+            list,
+            pass,
+            slots: Default::default(),
+            before,
+        }
+    }
+
+    /// How far below its place a row is drawn, and how opaque.
+    fn place(
+        &mut self,
+        ctx: &egui::Context,
+        chat: &str,
+        index: usize,
+        row_height: f32,
+    ) -> (f32, f32) {
+        self.slots.insert(chat.to_owned(), index);
+        let Some(before) = &self.before else {
+            return (0.0, 1.0);
+        };
+        let place = egui::Id::unique(("chat-row-place", chat));
+        let fade = place.with("fade");
+        let y = index as f32 * row_height;
+        let at = |id, value| ctx.animate_value_with_time(id, value, 0.0);
+        match before.slots.get(chat).copied() {
+            // The chat that jumped up fades in at its new place.
+            Some(slot) if slot > index + 1 => {
+                at(place, y);
+                at(fade, 0.0);
+            }
+            Some(slot) if index > slot + GLIDING_ROWS => {
+                at(place, y);
+            }
+            _ => {}
+        }
+        (
+            crate::motion::glide(ctx, place, y) - y,
+            crate::motion::glide(ctx, fade, 1.0),
+        )
+    }
+
+    fn keep(mut self, ctx: &egui::Context) {
+        self.before = None;
+        ctx.data_mut(|data| data.insert_temp(Self::id(), std::sync::Arc::new(self)));
+    }
 }
 
 /// Whether the list scrolled by `salt` is near enough its top to follow a sent
