@@ -1023,10 +1023,8 @@ fn pressable(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> Response) -> 
     );
     if scale < 1.0 {
         let end = next(ui);
-        let shrink = egui::emath::TSTransform::new(
-            response.rect.center().to_vec2() * (1.0 - scale),
-            scale,
-        );
+        let shrink =
+            egui::emath::TSTransform::new(response.rect.center().to_vec2() * (1.0 - scale), scale);
         ui.ctx()
             .graphics_mut(|graphics| graphics.entry(layer).transform_range(start, end, shrink));
     }
@@ -1049,13 +1047,12 @@ pub fn icon_button(
     tooltip: &str,
 ) -> Response {
     let style = fastframe_ui::button_styles::FramelessIcon { color, hover };
-    let button = 
-        fastframe_ui::Button::icon_only(icon.image(color, size))
-            .style(&style)
-            .icon_size(size)
-            // An icon-only button has no name of its own: the tooltip is
-            // its name.
-            .accessibility_label(tooltip);
+    let button = fastframe_ui::Button::icon_only(icon.image(color, size))
+        .style(&style)
+        .icon_size(size)
+        // An icon-only button has no name of its own: the tooltip is
+        // its name.
+        .accessibility_label(tooltip);
     let response = pressable(ui, |ui| ui.add(button));
     reveal_focus(&response);
     #[cfg(any(test, feature = "demo"))]
@@ -1082,17 +1079,16 @@ pub fn circle_button(
     tooltip: &str,
 ) -> Response {
     let icon_size = diameter * CIRCLE_ICON;
-    let button = 
-        fastframe_ui::Button::icon_only(icon.image(icon_color, icon_size))
-            .height(diameter)
-            .icon_size(icon_size)
-            .colors(fastframe_ui::ButtonColors {
-                background: fill,
-                foreground: icon_color,
-                hover_background: fill_hover,
-                hover_foreground: icon_color,
-            })
-            .accessibility_label(tooltip);
+    let button = fastframe_ui::Button::icon_only(icon.image(icon_color, icon_size))
+        .height(diameter)
+        .icon_size(icon_size)
+        .colors(fastframe_ui::ButtonColors {
+            background: fill,
+            foreground: icon_color,
+            hover_background: fill_hover,
+            hover_foreground: icon_color,
+        })
+        .accessibility_label(tooltip);
     let response = pressable(ui, |ui| ui.add(button));
     reveal_focus(&response);
     focus_outline_on_fill(ui, response.id, response.rect, diameter / 2.0, fill);
