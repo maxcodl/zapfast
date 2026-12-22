@@ -518,7 +518,11 @@ fn badge_label(count: u32) -> String {
     }
 }
 
-/// Chat-row unread badge.
+/// Height of a chat row's unread badge, and its width with one digit.
+const BADGE: f32 = 20.0;
+
+/// Chat-row unread badge, centred on `at` with one digit. A wider count grows
+/// to the left, so badges keep one right edge.
 pub fn badge(ui: &Ui, palette: &Palette, at: egui::Pos2, count: u32, muted: bool) -> f32 {
     let galley =
         ui.painter()
@@ -594,10 +598,11 @@ pub fn mention_badge(ui: &Ui, palette: &Palette, at: egui::Pos2) -> f32 {
 }
 
 /// Empty unread reminder: the same round as a count badge, with no digit.
+/// It takes a badge's width, so what stands beside it keeps the same gap.
 pub fn unread_dot(ui: &Ui, palette: &Palette, at: egui::Pos2, muted: bool) -> f32 {
     let fill = if muted { palette.dim } else { palette.accent };
     ui.painter().circle_filled(at, 5.0, fill);
-    10.0
+    BADGE
 }
 
 /// The unread mark beside a chat: a numbered badge while messages are pending,
