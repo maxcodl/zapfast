@@ -113,13 +113,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         NarrowView::Detail
     });
     let slide = narrow_slide(ctx, view);
+    let turning = turn_pages(app, ctx, narrow);
     // A call the reader stepped away from keeps a strip along the bottom.
     call::strip(app, ui);
     match slide {
         Some(progress) => slide_in(app, ui, list_only, progress),
         None => main_view(app, ui, list_only),
     }
-    slide_shield(ctx, narrow, slide.is_some());
+    let mut moving = ctx.content_rect();
+    if !narrow {
+        // The rail holds still beside the pages, so it stays in reach.
+        let rail = ctx.data(|data| data.get_temp::<egui::Rect>(rail::rect_id()));
+        moving.min.x = rail.map_or(moving.left(), |rail| rail.right());
+    }
+    slide_shield(ctx, moving, slide.is_some() || turning);
     focus::finish(ctx, main_navigation);
     update::show(app, ctx);
     picker::show(app, ctx);
@@ -198,7 +205,7 @@ fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
                 ui,
                 egui::Rect::from_min_size(top.min, vec2(top.width(), theme::TOP_BAR_HEIGHT)),
             );
-            match app.page {
+            turned(ui, Pane::Main, |ui| match app.page {
                 Page::Settings => settings::show(app, ui),
                 Page::Chats => conversation::show(app, ui),
                 // The open chat stays beside the call history.
@@ -217,7 +224,7 @@ fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
                     communities::show(app, ui);
                 }
                 Page::Wallpaper => settings::wallpaper_show(app, ui),
-            }
+            });
         });
     if let Some(region) = search_overlay {
         pane::show_overlay(app, ui.ctx(), region);
@@ -302,16 +309,101 @@ fn slide_in(app: &mut App, ui: &mut egui::Ui, list_only: bool, progress: f32) {
         .data_mut(|data| data.remove::<bool>(chats::slide_copy_id()));
 }
 
+/// How far a page of the rail travels as it comes in.
+const PAGE_TRAVEL: f32 = 12.0;
+
+/// The two panes a rail destination changes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Pane {
+    List,
+    Main,
+}
+
+impl Pane {
+    fn id(self) -> egui::Id {
+        egui::Id::unique(("page-turn", self as u8))
+    }
+}
+
+/// What a pane showed last, and the turn that brought it in.
+#[derive(Clone, Copy)]
+struct Turn {
+    /// The page's place along the rail, and whether it is the open chat,
+    /// which several pages show.
+    page: (u8, bool),
+    /// 1 when the page comes in from below, -1 from above.
+    from: f32,
+    start: f64,
+    /// How much of the way is left, 0 at rest.
+    left: f32,
+}
+
+/// Follows both panes' pages from frame to frame, and says whether one is
+/// still coming in. A narrow window slides its views sideways instead.
+fn turn_pages(app: &App, ctx: &egui::Context, narrow: bool) -> bool {
+    let place = match app.page {
+        Page::Chats => 0,
+        Page::Calls => 1,
+        Page::Updates => 2,
+        Page::Communities => 3,
+        Page::Settings | Page::Wallpaper => 4,
+    };
+    let chat = app.current_chat().is_some()
+        && matches!(app.page, Page::Chats | Page::Calls | Page::Communities);
+    // The chat list stays beside the settings.
+    let list = if place == 4 { 0 } else { place };
+    let now = ctx.input(|input| input.time);
+    let length = f64::from(fastframe_ui::motion::Speed::Standard.seconds_in(ctx));
+    let mut turning = false;
+    for (pane, page) in [(Pane::List, (list, false)), (Pane::Main, (place, chat))] {
+        let mut turn = ctx
+            .data(|data| data.get_temp::<Turn>(pane.id()))
+            .unwrap_or(Turn {
+                page,
+                from: 0.0,
+                start: f64::NEG_INFINITY,
+                left: 0.0,
+            });
+        let same_chat = page.1 && turn.page.1;
+        if turn.page.0 != page.0 && !same_chat {
+            turn.from = if page.0 > turn.page.0 { 1.0 } else { -1.0 };
+            turn.start = now;
+        }
+        turn.page = page;
+        turn.left = if !narrow && now - turn.start < length {
+            // Quick to start, settling into place: a page only ever comes in.
+            (1.0 - ((now - turn.start) / length) as f32).powi(3)
+        } else {
+            0.0
+        };
+        turning |= turn.left > 0.0;
+        ctx.data_mut(|data| data.insert_temp(pane.id(), turn));
+    }
+    if turning {
+        ctx.request_repaint();
+    }
+    turning
+}
+
+/// Draws a pane's page where its turn has brought it.
+pub(crate) fn turned<R>(
+    ui: &mut egui::Ui,
+    pane: Pane,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let (from, left) = ui
+        .ctx()
+        .data(|data| data.get_temp::<Turn>(pane.id()))
+        .map_or((0.0, 0.0), |turn| (turn.from, turn.left));
+    crate::motion::drifting(ui, from * left * PAGE_TRAVEL, 1.0 - left, add)
+}
+
 /// A slide moves what is drawn but not where presses land, so while one
 /// runs an empty area over the window takes the pointer: nothing is clicked,
-/// hovered or scrolled where it is not drawn. A narrow window keeps the area
+/// hovered or scrolled where it is not drawn. The window keeps the area
 /// between slides, taking nothing, because egui lays a new area out unseen
 /// and without input in its first frame.
-fn slide_shield(ctx: &egui::Context, narrow: bool, sliding: bool) {
-    if !narrow {
-        return;
-    }
-    let rect = ctx.content_rect();
+fn slide_shield(ctx: &egui::Context, rect: egui::Rect, sliding: bool) {
     egui::Area::new(egui::Id::unique("narrow-slide-shield"))
         .order(egui::Order::Middle)
         .interactable(sliding)

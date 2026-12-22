@@ -1005,30 +1005,18 @@ const PRESSED: f32 = 0.95;
 /// Draws a button that shrinks around its centre while the pointer holds it.
 /// Only what it painted moves: its place, its click area and its id stay.
 pub fn pressable(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> Response) -> Response {
-    let layer = ui.layer_id();
-    let next = |ui: &egui::Ui| {
-        ui.ctx().graphics(|graphics| {
-            graphics
-                .get(layer)
-                .map_or(egui::layers::ShapeIdx(0), |list| list.next_idx())
-        })
-    };
-    let start = next(ui);
-    let response = add(ui);
-    let held = response.is_pointer_button_down_on();
-    let scale = crate::motion::glide(
-        ui.ctx(),
-        response.id.with("press"),
-        if held { PRESSED } else { 1.0 },
-    );
-    if scale < 1.0 {
-        let end = next(ui);
-        let shrink =
-            egui::emath::TSTransform::new(response.rect.center().to_vec2() * (1.0 - scale), scale);
-        ui.ctx()
-            .graphics_mut(|graphics| graphics.entry(layer).transform_range(start, end, shrink));
-    }
-    response
+    crate::motion::painted(ui, add, |ui, response| {
+        let held = response.is_pointer_button_down_on();
+        let scale = crate::motion::glide(
+            ui.ctx(),
+            response.id.with("press"),
+            if held { PRESSED } else { 1.0 },
+        );
+        egui::emath::TSTransform::new(
+            response.rect.center().to_vec2() * (1.0 - scale),
+            scale,
+        )
+    })
 }
 
 /// The room an icon button keeps around its icon: one is this much wider

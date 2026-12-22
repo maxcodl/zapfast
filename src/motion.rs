@@ -112,6 +112,56 @@ pub fn glide(ctx: &egui::Context, id: egui::Id, target: f32) -> f32 {
     ctx.animate_value_with_time(id, target, seconds)
 }
 
+/// Draws `add` moved by what `by` makes of its result, once it is drawn.
+/// Only what it painted moves: places, click areas and ids stay.
+pub fn painted<R>(
+    ui: &mut egui::Ui,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+    by: impl FnOnce(&egui::Ui, &R) -> egui::emath::TSTransform,
+) -> R {
+    let layer = ui.layer_id();
+    let next = |ui: &egui::Ui| {
+        ui.ctx().graphics(|graphics| {
+            graphics
+                .get(layer)
+                .map_or(egui::layers::ShapeIdx(0), |list| list.next_idx())
+        })
+    };
+    let start = next(ui);
+    let result = add(ui);
+    let transform = by(ui, &result);
+    if transform != egui::emath::TSTransform::IDENTITY {
+        let end = next(ui);
+        ui.ctx()
+            .graphics_mut(|graphics| graphics.entry(layer).transform_range(start, end, transform));
+    }
+    result
+}
+
+/// Draws `add` moved `down` points and faded to `opacity`, still cut off
+/// where it would be at rest.
+pub fn drifting<R>(
+    ui: &mut egui::Ui,
+    down: f32,
+    opacity: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    if down == 0.0 && opacity == 1.0 {
+        return add(ui);
+    }
+    let (clip, before) = (ui.clip_rect(), ui.opacity());
+    let offset = egui::vec2(0.0, down);
+    ui.set_clip_rect(clip.translate(-offset));
+    // Never quite nothing, which egui would take for hidden.
+    ui.multiply_opacity(opacity.max(0.02));
+    let result = painted(ui, add, |_, _| {
+        egui::emath::TSTransform::from_translation(offset)
+    });
+    ui.set_clip_rect(clip);
+    ui.set_opacity(before);
+    result
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::time::Duration;

@@ -29,8 +29,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if app.page == Page::Updates {
             ui.spacing_mut().item_spacing.y = 0.0;
         }
-        header(app, ui);
-        body(app, ui);
+        super::turned(ui, super::Pane::List, |ui| {
+            header(app, ui);
+            body(app, ui);
+        });
     });
     let width = response.response.rect.width();
     if (width - app.settings.sidebar_width).abs() > 1.0 {
