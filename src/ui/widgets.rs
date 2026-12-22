@@ -1822,23 +1822,15 @@ fn dotted_chip(
             ui.painter()
                 .rect_filled(rect, radius, palette.accent.gamma_multiply(0.18));
         } else {
-            let (hover, edge) = if palette.vibrant() {
-                (
-                    palette.tint(theme::TINT_HOVER),
-                    palette.tint(theme::TINT_SELECTED + theme::TINT_HOVER),
-                )
-            } else {
-                (palette.surface, palette.surface_active)
+            // The search field's fills: over a vibrant window's material,
+            // tints that let it show through.
+            let fill = match (palette.vibrant(), response.hovered()) {
+                (true, false) => palette.tint(theme::TINT_FIELD),
+                (true, true) => palette.tint(theme::TINT_FIELD + theme::TINT_HOVER),
+                (false, true) => palette.surface_hover,
+                (false, false) => palette.surface,
             };
-            if response.hovered() {
-                ui.painter().rect_filled(rect, radius, hover);
-            }
-            ui.painter().rect_stroke(
-                rect,
-                radius,
-                Stroke::new(1.0, edge),
-                egui::StrokeKind::Inside,
-            );
+            ui.painter().rect_filled(rect, radius, fill);
         }
         if let Some(dot) = dot {
             ui.painter()
