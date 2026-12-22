@@ -1651,8 +1651,8 @@ pub const TAIL_WIDTH: f32 = 8.0;
 const TAIL_HEIGHT: f32 = 11.0;
 
 /// The corners of a message bubble: the one its tail leaves is square.
-pub fn bubble_corners(tail: Option<Side>) -> CornerRadius {
-    let mut corners = CornerRadius::same(BUBBLE_RADIUS);
+pub fn bubble_corners(palette: &Palette, tail: Option<Side>) -> CornerRadius {
+    let mut corners = CornerRadius::from(palette.rounded(f32::from(BUBBLE_RADIUS)));
     match tail {
         Some(Side::Left) => corners.nw = 0,
         Some(Side::Right) => corners.ne = 0,
@@ -1703,7 +1703,7 @@ pub fn bubble_shape(
             egui::Shape::rect_filled(rect, corners, fill),
         ]);
     }
-    let corners = bubble_corners(tail);
+    let corners = bubble_corners(palette, tail);
     let shadow = palette.bubble_shadow();
     let mut shapes = vec![egui::Shape::Rect(shadow.as_shape(rect, corners))];
     // The tail overlaps the bubble by a few points so no seam shows where
@@ -2641,11 +2641,21 @@ mod tests {
 
     #[test]
     fn a_tail_squares_its_corner_and_points_toward_the_sender() {
-        assert_eq!(bubble_corners(None), CornerRadius::same(BUBBLE_RADIUS));
-        let left = bubble_corners(Some(Side::Left));
+        let mut palette = Palette::light();
+        assert_eq!(
+            bubble_corners(&palette, None),
+            CornerRadius::same(BUBBLE_RADIUS)
+        );
+        let left = bubble_corners(&palette, Some(Side::Left));
         assert_eq!((left.nw, left.ne), (0, BUBBLE_RADIUS));
-        let right = bubble_corners(Some(Side::Right));
+        let right = bubble_corners(&palette, Some(Side::Right));
         assert_eq!((right.nw, right.ne), (BUBBLE_RADIUS, 0));
+        // As round as chosen in Settings.
+        palette.shape.roundness = 50;
+        assert_eq!(
+            bubble_corners(&palette, None),
+            CornerRadius::same(BUBBLE_RADIUS / 2)
+        );
 
         let rect = Rect::from_min_size(pos2(100.0, 50.0), vec2(200.0, 40.0));
         let palette = Palette::light();

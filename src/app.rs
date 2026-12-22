@@ -8129,7 +8129,6 @@ impl App {
                 Palette::light()
             }
         });
-        palette = palette.softened();
         palette.shape = self.chosen_shape();
         if crate::theme::apply_text_rendering_change(ctx) {
             self.applied_dark = None;
@@ -21532,7 +21531,7 @@ mod tests {
         app.settings =
             serde_json::from_str(&serde_json::to_string(&app.settings).unwrap()).unwrap();
         app.apply_theme(&ctx);
-        assert_eq!(app.palette, first.palette.softened());
+        assert_eq!(app.palette, first.palette);
         app.apply(Action::SetTheme(ThemeChoice::System), &ctx);
         assert!(app.settings.custom_theme.is_none());
         let mut system = first;
@@ -21544,7 +21543,7 @@ mod tests {
         app.apply_theme(&ctx);
         assert_eq!(app.palette.accent, egui::Color32::GREEN);
         app.apply(Action::SetTheme(ThemeChoice::Light), &ctx);
-        assert_eq!(app.palette, Palette::light().softened());
+        assert_eq!(app.palette, Palette::light());
     }
 
     /// A chat's own theme wins over every chat's, leaves the others alone,
@@ -21627,7 +21626,7 @@ mod tests {
         at(&mut app, 0.0);
         assert_eq!(
             app.palette,
-            Palette::dark().softened(),
+            Palette::dark(),
             "the first palette applies at once"
         );
 
@@ -21635,15 +21634,15 @@ mod tests {
         at(&mut app, 1.0);
         assert_eq!(
             app.palette,
-            Palette::dark().softened(),
+            Palette::dark(),
             "held for the window's picture"
         );
         at(&mut app, 1.1);
-        assert_eq!(app.palette, Palette::dark().softened());
+        assert_eq!(app.palette, Palette::dark());
         at(&mut app, 1.5);
         assert_eq!(
             app.palette,
-            Palette::light().softened(),
+            Palette::light(),
             "no picture came: applied anyway"
         );
     }

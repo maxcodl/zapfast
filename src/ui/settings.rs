@@ -474,7 +474,7 @@ fn sections(app: &App) -> Vec<Section> {
         translated(locale, "Corner roundness"),
         translated(
             locale,
-            "For the message box, search field, filters and selected chats.",
+            "For messages, the message box, search field, filters and selected chats.",
         ),
         roundness_slider,
     );

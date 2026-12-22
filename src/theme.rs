@@ -91,8 +91,8 @@ pub enum BubbleStyle {
     /// As macOS Messages draws them: rounder, flat, with a curled tail under
     /// the last message of a run.
     Messages,
-    /// Rounder than WhatsApp's, with a softer shadow and no tail. The window
-    /// draws WhatsApp-style palettes with it.
+    /// Rounder than WhatsApp's, with a softer shadow and no tail. Nothing
+    /// chooses it now: see [`Palette::softened`].
     Soft,
 }
 

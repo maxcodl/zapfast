@@ -25360,7 +25360,7 @@ mod tests {
     }
 
     #[test]
-    fn sticker_and_round_video_replies_stay_loose_under_a_quote_card() {
+    fn every_kind_of_reply_shares_one_bubble_with_its_quote() {
         fn has_backdrop(shape: &egui::Shape, target: egui::Rect) -> bool {
             match shape {
                 egui::Shape::Rect(rect) => rect.rect == target && rect.fill.is_opaque(),
@@ -25406,24 +25406,14 @@ mod tests {
                     let quote = rect("quote").expect("the reply quote is drawn");
                     let bubble = rect("rect").expect("the message is drawn");
                     assert!(bubble.contains_rect(quote));
+                    assert!(backdrop(bubble), "{theme}: {id} has one bubble around it");
                     if matches!(kind, "text" | "gif") {
-                        assert!(backdrop(bubble), "{theme}: {id} keeps its bubble");
                         continue;
                     }
-                    assert!(!backdrop(bubble), "{theme}: {id} has no bubble around it");
-                    let card = rect("reply-card").expect("the quote has a card");
-                    assert!(card.contains_rect(quote));
-                    assert!(backdrop(card), "{theme}: {id}'s quote sits on a card");
-                    // The card sits at the top, above the media, on the
-                    // message's own side, within the bubble's margin (13
-                    // points in the Messages style).
-                    assert!(card.center().y < bubble.center().y, "{theme}: {id}");
-                    assert!(card.height() * 2.0 < bubble.height());
-                    if own {
-                        assert!(bubble.right() - card.right() < 16.0, "{theme}: {id}");
-                    } else {
-                        assert!(card.left() - bubble.left() < 16.0, "{theme}: {id}");
-                    }
+                    // The quote sits above the media, inset from the bubble.
+                    assert!(quote.center().y < bubble.center().y, "{theme}: {id}");
+                    assert!(quote.height() * 2.0 < bubble.height());
+                    assert!(bubble.shrink(4.0).contains_rect(quote), "{theme}: {id}");
                     let footer = ctx
                         .data(|data| {
                             data.get_temp::<egui::Rect>(crate::ui::conversation::footer_id(
@@ -25432,7 +25422,7 @@ mod tests {
                             ))
                         })
                         .expect("the time is drawn");
-                    assert!(footer.top() > card.bottom());
+                    assert!(footer.top() > quote.bottom());
                     assert!(bubble.contains_rect(footer));
                 }
             }
@@ -29099,7 +29089,7 @@ mod bubble_detail_tests {
                 ))
             });
             assert!(
-                (bubble.height() - (line + 14.0)).abs() < 0.5,
+                (bubble.height() - (line + 10.0)).abs() < 0.5,
                 "{flags}: {bubble:?}, a line is {line}"
             );
         }
@@ -29289,17 +29279,12 @@ mod bubble_detail_tests {
     fn the_forwarded_label_starts_at_the_bubble_start_on_both_sides() {
         let (_app, ctx) = photos();
         let chat = SAMPLES[0].id;
-        // A picture alone keeps the narrower margin around it.
-        for (id, margin) in [
-            ("photos-forwarded-in", 12.0),
-            ("photos-forwarded-out", 12.0),
-            ("photos-in", 10.0),
-        ] {
+        for id in ["photos-forwarded-in", "photos-forwarded-out", "photos-in"] {
             let bubble = crate::ui::conversation::bubble_id(chat, id);
             let frame = rect(&ctx, bubble.with("rect")).expect("the bubble was drawn");
             let label = rect(&ctx, bubble.with("forwarded")).expect("the label was drawn");
             assert!(
-                (label.left() - (frame.left() + margin)).abs() < 0.5,
+                (label.left() - (frame.left() + 10.0)).abs() < 0.5,
                 "{id}: the label starts at the bubble's start ({label:?} in {frame:?})"
             );
             assert!(
