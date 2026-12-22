@@ -81,7 +81,7 @@ fn conversation(app: &mut App, ui: &mut egui::Ui) {
     };
     if reviewing_attachments(app, &chat) {
         ui.painter()
-            .rect_filled(ui.available_rect_before_wrap(), 0.0, app.palette.surface);
+            .rect_filled(ui.available_rect_before_wrap(), 0.0, app.palette.chat);
     } else {
         wallpaper::paint(ui, &app.wallpaper());
     }

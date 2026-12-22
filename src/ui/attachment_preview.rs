@@ -101,7 +101,8 @@ pub fn bar(app: &mut App, ui: &mut egui::Ui) -> bool {
         .exact_size(TILE + 12.0)
         .frame(
             Frame::new()
-                .fill(palette.surface)
+                // The chat's colour, which the caption field stands out from.
+                .fill(palette.chat)
                 // In line with the caption field above it.
                 .inner_margin(Margin {
                     left: 8,
@@ -302,7 +303,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let mut edit = false;
     let mut close = false;
     ui.painter()
-        .rect_filled(ui.available_rect_before_wrap(), 0.0, palette.surface);
+        .rect_filled(ui.available_rect_before_wrap(), 0.0, palette.chat);
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
