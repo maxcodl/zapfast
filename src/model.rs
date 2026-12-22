@@ -722,6 +722,7 @@ impl Message {
 /// A web link in a chat's messages, for the info panel's Links tab.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatLink {
+    pub chat: ChatId,
     /// The message it was written in.
     pub message: String,
     pub timestamp: i64,
@@ -750,6 +751,36 @@ pub struct ChatMedia {
 }
 
 impl ChatMedia {
+    /// The listed copy of a message, if it is a picture, video or document.
+    pub fn file_mut(&mut self, chat: &str, id: &str) -> Option<&mut Message> {
+        self.media
+            .iter_mut()
+            .chain(&mut self.docs)
+            .find(|row| row.id == id && row.chat == chat)
+    }
+
+    /// Keeps the downloads `before` had under way or failed: the archive
+    /// knows only finished ones, and a forgotten one would start again.
+    pub fn keep_downloads(&mut self, before: &Self) {
+        let known: std::collections::HashMap<(&str, &str), &MediaState> = before
+            .media
+            .iter()
+            .chain(&before.docs)
+            .filter_map(|row| {
+                let state = &row.content.media()?.state;
+                (*state != MediaState::Idle).then_some(((&*row.chat, &*row.id), state))
+            })
+            .collect();
+        for row in self.media.iter_mut().chain(&mut self.docs) {
+            if let Some(state) = known.get(&(&*row.chat, &*row.id))
+                && let Some(media) = row.content.media_at_mut(None)
+                && media.path.is_none()
+            {
+                media.state = (*state).clone();
+            }
+        }
+    }
+
     /// Files `rows` under their tabs, newest first, each list cut at
     /// `limit`. Stickers, audio, deleted and phone-only messages, and text
     /// without a web link are left out.
@@ -766,6 +797,7 @@ impl ChatMedia {
                 Content::Text { .. } => {
                     for (url, title) in row.content.web_links() {
                         media.links.push(ChatLink {
+                            chat: row.chat.clone(),
                             message: row.id.clone(),
                             timestamp: row.timestamp,
                             url,
@@ -2726,6 +2758,8 @@ pub struct InfoPanel {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
     Shortcuts,
+    /// The recent media, documents and links of every chat.
+    AllMedia,
     About,
     ConfirmUnlink,
     ConfirmRemoveAccount(AccountId),
@@ -3088,6 +3122,8 @@ pub enum Action {
     ShowInfo(InfoView),
     /// Asks the worker again for the panel's listing after it failed.
     RetryInfoMedia,
+    /// Asks again for the media of every chat.
+    RetryAllMedia,
     /// Closes the contact name editor without saving.
     CloseContactEdit,
     /// Replaces the query of the open chat's search.
@@ -3224,6 +3260,13 @@ pub enum Action {
     SendRecording,
     /// Drops a voice message the worker refused to send.
     DiscardUnsentVoice,
+    /// Opens a listed picture or video in the viewer, over whatever lists it,
+    /// and downloads it first when its file is not here yet.
+    ViewShared {
+        chat: ChatId,
+        message: String,
+        path: Option<PathBuf>,
+    },
     /// Opens a downloaded image in ZapFast's native preview. Only the file
     /// extension and existence are checked here, and anything else opens
     /// externally; an image that then fails to decode shows a message with an

@@ -1819,6 +1819,8 @@ enum WithheldPage {
     Until(ChatId, String, super::PageKey),
     /// `Command::ListChatShared`, with its request.
     Media(ChatId, u64),
+    /// `Command::ListAllShared`, with its request.
+    AllMedia(u64),
 }
 
 /// What a deletion did to this account's copy of a message, for the log.
@@ -2451,6 +2453,7 @@ impl Worker {
                     | Event::StarredList(_)
                     | Event::Pins { .. }
                     | Event::ChatShared { .. }
+                    | Event::AllShared { .. }
                     | Event::ChatSharedChanged(_)
                     | Event::ChatMedia { .. }
                     | Event::Statuses(_)
@@ -4115,6 +4118,7 @@ impl Worker {
                 WithheldPage::Page(chat, before) => self.send_page(&chat, before),
                 WithheldPage::Until(chat, id, before) => self.load_until(chat, id, before),
                 WithheldPage::Media(chat, request) => self.load_chat_media(chat, request),
+                WithheldPage::AllMedia(request) => self.load_all_media(request),
             }
         }
     }
@@ -8451,6 +8455,7 @@ impl Worker {
                 }
             }
             Command::ListChatShared { chat, request } => self.load_chat_media(chat, request),
+            Command::ListAllShared { request } => self.load_all_media(request),
             Command::EnsureChat { chat, name } => {
                 let is_new = self.archive.chat(&chat).ok().flatten().is_none();
                 if let Err(error) = self.archive.ensure_chat(&chat, &name) {
@@ -12338,11 +12343,35 @@ impl Worker {
     /// content is withheld waits, as a transcript page does, so the panel is
     /// answered once content is shown instead of waiting forever.
     fn load_chat_media(&mut self, chat: ChatId, request: u64) {
-        use crate::model::{ChatMedia, MEDIA_LIST_LIMIT};
         if self.withhold(WithheldPage::Media(chat.clone(), request)) {
             return;
         }
-        let result = match self.archive.media_docs_links(&chat, MEDIA_LIST_LIMIT + 1) {
+        let rows = self
+            .archive
+            .media_docs_links(&chat, crate::model::MEDIA_LIST_LIMIT + 1);
+        let result = self.shared_listing(chat, rows);
+        self.emit(Event::ChatShared { request, result });
+    }
+
+    /// Answers the media window with what every chat shared lately.
+    fn load_all_media(&mut self, request: u64) {
+        if self.withhold(WithheldPage::AllMedia(request)) {
+            return;
+        }
+        let rows = self
+            .archive
+            .all_media_docs_links(crate::model::MEDIA_LIST_LIMIT + 1);
+        let result = self.shared_listing(ChatId::new(), rows);
+        self.emit(Event::AllShared { request, result });
+    }
+
+    fn shared_listing(
+        &self,
+        chat: ChatId,
+        rows: rusqlite::Result<Vec<Message>>,
+    ) -> Result<crate::model::ChatMedia, String> {
+        use crate::model::{ChatMedia, MEDIA_LIST_LIMIT};
+        match rows {
             Ok(mut rows) => {
                 for row in &mut rows {
                     self.polish(row);
@@ -12350,11 +12379,10 @@ impl Worker {
                 Ok(ChatMedia::collect(chat, rows, MEDIA_LIST_LIMIT))
             }
             Err(error) => {
-                log::warn!("could not list a chat's media: {error}");
+                log::warn!("could not list shared media: {error}");
                 Err(error.to_string())
             }
-        };
-        self.emit(Event::ChatShared { request, result });
+        }
     }
 
     /// Answers the in-chat search with its matches.

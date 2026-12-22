@@ -634,6 +634,8 @@ pub struct App {
     info_media_request: u64,
     /// Whether the worker could not make the listing asked for last.
     pub info_media_failed: bool,
+    /// The window listing every chat's media.
+    pub all_media: crate::ui::all_media::State,
     /// The shown group's members in display order, sorted once per change
     /// rather than every frame.
     pub(crate) info_members: Option<(ChatId, Vec<(String, String)>)>,
@@ -1749,6 +1751,7 @@ impl App {
             info_released: Vec::new(),
             info_media_request: 0,
             info_media_failed: false,
+            all_media: Default::default(),
             info_members: None,
             info_member_search: String::new(),
             info_expanded: InfoExpanded::default(),
@@ -4767,6 +4770,11 @@ impl App {
                     }
                 }
             }
+            Event::AllShared { request, result } => {
+                if live && request == self.all_media.request {
+                    self.all_media.answer(result);
+                }
+            }
             // The worker's word that what the panel lists changed; the
             // transcript's own events are not read for it.
             Event::ChatSharedChanged(chat) => {
@@ -6377,6 +6385,11 @@ impl App {
         })
     }
 
+    fn request_all_media(&mut self) {
+        let request = self.all_media.ask();
+        self.backend.send(Command::ListAllShared { request });
+    }
+
     fn request_info_media(&mut self) {
         if !self.info_media_allowed() {
             return;
@@ -6409,7 +6422,10 @@ impl App {
     /// the panel draws them under fixed names and frees them together when
     /// it closes. The pictures the last listing had and this one has not
     /// are freed on the panel's next frame.
-    pub(crate) fn set_info_media(&mut self, media: ChatMedia) {
+    pub(crate) fn set_info_media(&mut self, mut media: ChatMedia) {
+        if let Some(before) = &self.info_media {
+            media.keep_downloads(before);
+        }
         let uris: Vec<String> = media
             .media
             .iter()
@@ -6752,6 +6768,28 @@ impl App {
         });
     }
 
+    /// Applies `change` to the info panel's and the media window's copies of
+    /// a message's attachment.
+    fn for_listed_media(
+        &mut self,
+        chat: &str,
+        id: &str,
+        card: Option<usize>,
+        change: impl Fn(&mut Media),
+    ) {
+        for listing in [&mut self.info_media, &mut self.all_media.listing]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(media) = listing
+                .file_mut(chat, id)
+                .and_then(|row| row.content.media_at_mut(card))
+            {
+                change(media);
+            }
+        }
+    }
+
     /// Drops a message from the viewer's album and from its download
     /// state, for a message deleted while the viewer is open.
     fn forget_viewer_item(&mut self, chat: &str, id: &str) {
@@ -6779,23 +6817,17 @@ impl App {
                 self.download_progress.remove(chat);
             }
         }
-        // The info panel's listing keeps its own copy of the message, so a
-        // picture without a preview stops being blank once its file is there.
-        if let Ok(path) = &result
-            && let Some(listing) = self
-                .info_media
-                .as_mut()
-                .filter(|listing| listing.chat == chat)
-            && let Some(row) = listing
-                .media
-                .iter_mut()
-                .chain(listing.docs.iter_mut())
-                .find(|row| row.id == id)
-            && let Some(media) = row.content.media_at_mut(card)
-        {
-            media.path = Some(path.clone());
-            media.state = MediaState::Idle;
-        }
+        // The info panel's and the media window's listings keep their own
+        // copies of the message: its tile sharpens once the file is there.
+        self.for_listed_media(chat, id, card, |media| match &result {
+            Ok(path) => {
+                media.path = Some(path.clone());
+                media.state = MediaState::Idle;
+            }
+            Err(error) => {
+                media.state = MediaState::Failed(download_notice(locale, error.clone()));
+            }
+        });
         // The album can hold a message the transcript has not paged in, so its
         // item, and the viewer's own download state, are updated from here,
         // before the transcript lookup below, which only the chat's own bubble
@@ -8819,6 +8851,11 @@ impl App {
             } => {
                 // Taken before the message's media is borrowed below.
                 let locale = self.locale;
+                self.for_listed_media(&chat, &message, card, |media| {
+                    if manual || media.is_within_download_limit() {
+                        media.state = MediaState::Downloading;
+                    }
+                });
                 // The viewer browses the album the archive holds, which reaches
                 // older messages than the loaded transcript: the message may be
                 // absent from `conversations` and still be in the archive, where
@@ -8895,6 +8932,34 @@ impl App {
                     // attachment that was never downloaded.
                     media.state = MediaState::Idle;
                 }
+            }
+            Action::ViewShared {
+                chat,
+                message,
+                path,
+            } => {
+                if let Some(path) = path
+                    .as_ref()
+                    .filter(|path| !crate::image_preview::can_view(path))
+                {
+                    self.actions.push(Action::OpenFile(path.clone()));
+                    return;
+                }
+                if path.is_none() {
+                    self.actions.push(Action::Download {
+                        manual: true,
+                        card: None,
+                        chat: chat.clone(),
+                        message: message.clone(),
+                    });
+                }
+                // The media window stays under the viewer, to go back to.
+                let under = self
+                    .dialog
+                    .take()
+                    .filter(|dialog| *dialog == Dialog::AllMedia);
+                self.open_viewer(PreviewState::new(path, chat, message), ctx);
+                self.dialog = under;
             }
             Action::PreviewImage {
                 path,
@@ -10261,6 +10326,10 @@ impl App {
                 if dialog == Dialog::BlockedContacts {
                     self.backend.send(Command::FetchBlocklist);
                 }
+                if dialog == Dialog::AllMedia {
+                    self.all_media = Default::default();
+                    self.request_all_media();
+                }
                 if dialog == Dialog::NewChat {
                     self.new_chat_search.clear();
                     self.new_group = None;
@@ -10808,6 +10877,7 @@ impl App {
                 }
             }
             Action::RetryInfoMedia => self.request_info_media(),
+            Action::RetryAllMedia => self.request_all_media(),
             Action::CloseContactEdit => self.contact_edit = None,
             Action::CloseChatSearch => {
                 self.close_chat_search();

@@ -410,6 +410,11 @@ pub enum Command {
         chat: ChatId,
         request: u64,
     },
+    /// Lists the recent pictures, videos, documents and links of every chat
+    /// that is not locked, answered by `Event::AllShared`.
+    ListAllShared {
+        request: u64,
+    },
     /// Creates an archive chat before its first message is sent.
     EnsureChat {
         chat: ChatId,
@@ -1436,6 +1441,12 @@ pub enum Event {
     /// One chat's media, documents and links, newest first, for the info
     /// panel, or why they could not be listed.
     ChatShared {
+        request: u64,
+        result: Result<crate::model::ChatMedia, String>,
+    },
+    /// The recent media, documents and links of every chat, or why they
+    /// could not be listed.
+    AllShared {
         request: u64,
         result: Result<crate::model::ChatMedia, String>,
     },

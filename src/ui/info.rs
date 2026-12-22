@@ -9,7 +9,9 @@ use egui::{Align, Align2, Color32, CornerRadius, Frame, Margin, Rect, Sense, Str
 use egui::{pos2, vec2};
 
 use crate::app::{App, InfoFocus};
-use crate::model::{Action, ChatMedia, Content, Dialog, InfoView, MediaTab, Message};
+use crate::model::{
+    Action, ChatLink, ChatMedia, Content, Dialog, InfoView, MediaState, MediaTab, Message,
+};
 use crate::theme::{self, Icon};
 
 use super::focus::{Stop, TabStop};
@@ -21,7 +23,7 @@ const MARGIN: f32 = 14.0;
 /// Space between the cells of the picture grid and strip.
 const GAP: f32 = 4.0;
 /// A document or link row.
-const ROW_HEIGHT: f32 = 60.0;
+pub(super) const ROW_HEIGHT: f32 = 60.0;
 /// The panel's Tab stops after its close button, in reading order: the
 /// group photo, the rename pencil, the name editor's check, the action
 /// buttons, the media row, the group's permissions row, Add members, the
@@ -1458,7 +1460,7 @@ fn common_groups(app: &mut App, ui: &mut egui::Ui, groups: &[(String, String)]) 
 
 /// The "Media, links and docs" row: its count once the listing is in, a
 /// chevron, and the newest pictures under it. The row opens the media view;
-/// a picture goes to its message.
+/// a picture opens in the viewer.
 fn media_row(app: &mut App, ui: &mut egui::Ui, chat: &str, overlay: bool) {
     let palette = app.palette;
     // Taken for the frame rather than cloned: the cells only push actions.
@@ -1541,7 +1543,8 @@ fn media_row(app: &mut App, ui: &mut egui::Ui, chat: &str, overlay: bool) {
                     response,
                     message,
                     uris.get(index).map(String::as_str),
-                    overlay,
+                    None,
+                    overlay.then_some(Action::CloseInfo),
                 );
             }
         });
@@ -1716,7 +1719,8 @@ fn media_grid(
                             response,
                             message,
                             uris.get(index).map(String::as_str),
-                            overlay,
+                            None,
+                            overlay.then_some(Action::CloseInfo),
                         );
                     }
                 });
@@ -1725,18 +1729,24 @@ fn media_grid(
 }
 
 /// One square picture or video: its preview cropped to the square, with a
-/// play mark and the length on a video. Clicking it goes to the message.
-fn media_cell(
+/// play mark and the length on a video, and who sent it where `caption` says.
+/// Clicking it opens it in the viewer; its menu goes to the message, pushing
+/// `leave` to close what covers the chat. Drawing it downloads nothing: a fling
+/// through a long listing would otherwise ask WhatsApp for hundreds of files.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn media_cell(
     app: &mut App,
     ui: &mut egui::Ui,
     rect: Rect,
     response: egui::Response,
     message: &Message,
     uri: Option<&str>,
-    overlay: bool,
+    caption: Option<&str>,
+    leave: Option<Action>,
 ) {
     let palette = app.palette;
     let video = matches!(message.content, Content::Video { .. });
+    let media = message.content.media();
     let seconds = match &message.content {
         Content::Video { seconds, .. } => *seconds,
         _ => None,
@@ -1756,7 +1766,9 @@ fn media_cell(
             let icon = if video { Icon::Video } else { Icon::Image };
             theme::paint_icon(ui, icon, rect, 22.0, palette.dim);
         }
-        if video {
+        if let Some(name) = caption {
+            paint_caption(ui, rect, name, video, seconds);
+        } else if video {
             let disc = Rect::from_center_size(rect.center(), Vec2::splat(30.0));
             ui.painter()
                 .circle_filled(disc.center(), 15.0, Color32::from_black_alpha(140));
@@ -1777,35 +1789,92 @@ fn media_cell(
                 ui.painter().galley(label.min + pad, galley, Color32::WHITE);
             }
         }
+        if media.is_some_and(|media| media.state == MediaState::Downloading) {
+            let disc = Rect::from_center_size(rect.center(), Vec2::splat(30.0));
+            ui.painter()
+                .circle_filled(disc.center(), 15.0, Color32::from_black_alpha(140));
+            theme::paint_spinner(ui, disc, 16.0, Color32::WHITE);
+        }
         if response.hovered() {
             ui.painter()
                 .rect_filled(rect, 6.0, Color32::from_white_alpha(24));
         }
     }
-    if response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
-    {
-        go_to(app, message, overlay);
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        app.actions.push(Action::ViewShared {
+            chat: message.chat.clone(),
+            message: message.id.clone(),
+            path: media.and_then(|media| media.path.clone()),
+        });
+    }
+    fastframe_ui::Menu::new()
+        .id(response.id.with("popup"))
+        .show_context(&response, |menu| {
+            if super::menu::item(
+                menu,
+                Some(Icon::MessageCircle),
+                &crate::i18n::gettext(app.locale, "Go to message"),
+            ) {
+                go_to(app, message, leave);
+            }
+        });
+}
+
+/// Who sent a tile, over its lower edge, with a video's length above.
+fn paint_caption(ui: &egui::Ui, rect: Rect, name: &str, video: bool, seconds: Option<u32>) {
+    let height = if video { 46.0 } else { 28.0 };
+    let strip = Rect::from_min_max(pos2(rect.left(), rect.bottom() - height), rect.max);
+    ui.painter().rect_filled(
+        strip,
+        CornerRadius {
+            sw: 6,
+            se: 6,
+            ..CornerRadius::ZERO
+        },
+        Color32::from_black_alpha(130),
+    );
+    let line = widgets::line(
+        ui,
+        name,
+        theme::medium(12.5),
+        Color32::WHITE,
+        rect.width() - 16.0,
+        1,
+    );
+    let top = rect.bottom() - 14.0 - line.size().y / 2.0;
+    line.paint(ui, pos2(rect.left() + 8.0, top), Color32::WHITE);
+    if video {
+        let icon = Rect::from_min_size(
+            pos2(rect.left() + 8.0, strip.top() + 5.0),
+            Vec2::splat(16.0),
+        );
+        theme::paint_icon(ui, Icon::Video, icon, 16.0, Color32::WHITE);
+        if let Some(seconds) = seconds {
+            ui.painter().text(
+                pos2(icon.right() + 6.0, icon.center().y),
+                Align2::LEFT_CENTER,
+                crate::util::duration(seconds),
+                theme::medium(12.0),
+                Color32::WHITE,
+            );
+        }
     }
 }
 
-/// Goes to a listed message. Over a narrow chat the panel would hide it,
-/// so the panel closes, as the search pane folds.
-fn go_to(app: &mut App, message: &Message, overlay: bool) {
+/// Goes to a listed message, and pushes `leave` to close what would hide it.
+fn go_to(app: &mut App, message: &Message, leave: Option<Action>) {
     app.actions.push(Action::OpenMessage {
         chat: message.chat.clone(),
         message: message.id.clone(),
     });
-    if overlay {
-        app.actions.push(Action::CloseInfo);
-    }
+    app.actions.extend(leave);
 }
 
 /// Paints the message's preview cropped to fill `rect`, and reports whether
-/// there was one. The archived JPEG preview needs no download; a downloaded
-/// picture without one goes through egui's file loader, as in the bubble. A
-/// video without one keeps its placeholder: its file is not a picture.
+/// there was one. A downloaded picture is drawn from its file, decoded no
+/// larger than the cell, and a downloaded video from its first frame; the
+/// message's own preview, a few dozen pixels wide, stands in until then.
 fn thumbnail(
     ui: &egui::Ui,
     palette: &theme::Palette,
@@ -1813,26 +1882,37 @@ fn thumbnail(
     message: &Message,
     uri: Option<&str>,
 ) -> bool {
-    let image = match (&message.thumbnail, uri, &message.content) {
-        (Some(bytes), Some(uri), _) => {
-            crate::image_cache::include(ui.ctx(), uri, bytes);
-            egui::Image::new(uri.to_owned())
-        }
-        (_, _, Content::Image { media, .. }) if media.path.is_some() => {
-            let path = media.path.as_deref().expect("checked");
-            widgets::file_image(ui, path)
-        }
-        _ => return false,
-    };
+    let path = message
+        .content
+        .media()
+        .and_then(|media| media.path.as_ref());
     // The texture's shape is known once it is decoded; until then the cell
-    // is a plain surface rather than a stretched placeholder.
-    let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ui.ctx(), rect.size())
-    else {
+    // shows the preview, or a plain surface rather than a stretched one.
+    let ready = |image: egui::Image<'_>| match image.load_for_size(ui.ctx(), rect.size()) {
+        Ok(egui::load::TexturePoll::Ready { texture }) => Some((texture.id, texture.size)),
+        _ => None,
+    };
+    let file = path.and_then(|path| match &message.content {
+        Content::Image { .. } => ready(widgets::scaled_image(ui, path, rect.size())),
+        _ => match crate::animation::frame(ui, path, rect, false) {
+            crate::animation::Frame::Ready(texture) => {
+                Some((texture.id(), texture.resolution_vec2()))
+            }
+            _ => None,
+        },
+    });
+    let preview = || {
+        let (bytes, uri) = (message.thumbnail.as_ref()?, uri?);
+        crate::image_cache::include(ui.ctx(), uri, bytes);
+        ready(egui::Image::new(uri.to_owned()))
+    };
+    let Some((texture, size)) = file.or_else(preview) else {
         ui.painter().rect_filled(rect, 6.0, palette.surface);
-        return true;
+        return message.thumbnail.is_some()
+            || (path.is_some() && matches!(message.content, Content::Image { .. }));
     };
     // Cover the square: the longer side is cropped at both ends.
-    let (width, height) = (texture.size.x.max(1.0), texture.size.y.max(1.0));
+    let (width, height) = (size.x.max(1.0), size.y.max(1.0));
     let uv = if width > height {
         let cut = (1.0 - height / width) / 2.0;
         Rect::from_min_max(pos2(cut, 0.0), pos2(1.0 - cut, 1.0))
@@ -1840,7 +1920,10 @@ fn thumbnail(
         let cut = (1.0 - width / height) / 2.0;
         Rect::from_min_max(pos2(0.0, cut), pos2(1.0, 1.0 - cut))
     };
-    image.uv(uv).corner_radius(6.0).paint_at(ui, rect);
+    egui::Image::new(egui::load::SizedTexture::new(texture, size))
+        .uv(uv)
+        .corner_radius(6.0)
+        .paint_at(ui, rect);
     true
 }
 
@@ -1865,24 +1948,37 @@ fn docs_list(app: &mut App, ui: &mut egui::Ui, listing: &ChatMedia, overlay: boo
         .auto_shrink([false, false])
         .show_rows(ui, ROW_HEIGHT, listing.docs.len(), |ui, range| {
             for message in &listing.docs[range] {
-                let Content::Document {
-                    media,
-                    file_name,
-                    pages,
-                    ..
-                } = &message.content
-                else {
-                    continue;
-                };
-                let mut detail = Vec::new();
-                detail.extend(super::conversation::page_count(app.locale, *pages));
-                detail.push(crate::util::bytes(media.size));
-                detail.push(crate::util::chat_stamp(app.locale, message.timestamp));
-                if item_row(app, ui, Icon::FileText, file_name, &detail.join(" · ")).clicked() {
-                    go_to(app, message, overlay);
-                }
+                doc_row(app, ui, message, None, overlay.then_some(Action::CloseInfo));
             }
         });
+}
+
+/// One document's row: who sent it where `name` says, its pages, size and
+/// day. It goes to its message.
+pub(super) fn doc_row(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    message: &Message,
+    name: Option<&str>,
+    leave: Option<Action>,
+) {
+    let Content::Document {
+        media,
+        file_name,
+        pages,
+        ..
+    } = &message.content
+    else {
+        return;
+    };
+    let mut detail = Vec::new();
+    detail.extend(name.map(str::to_owned));
+    detail.extend(super::conversation::page_count(app.locale, *pages));
+    detail.push(crate::util::bytes(media.size));
+    detail.push(crate::util::chat_stamp(app.locale, message.timestamp));
+    if item_row(app, ui, Icon::FileText, file_name, &detail.join(" · ")).clicked() {
+        go_to(app, message, leave);
+    }
 }
 
 /// The web links written in the chat, newest first: the preview's title or
@@ -1906,17 +2002,21 @@ fn links_list(app: &mut App, ui: &mut egui::Ui, listing: &ChatMedia) {
         .auto_shrink([false, false])
         .show_rows(ui, ROW_HEIGHT, listing.links.len(), |ui, range| {
             for link in &listing.links[range] {
-                let title = link.title.as_deref().unwrap_or(&link.url);
-                let detail = format!(
-                    "{} · {}",
-                    domain(&link.url),
-                    crate::util::chat_stamp(app.locale, link.timestamp)
-                );
-                if item_row(app, ui, Icon::ExternalLink, title, &detail).clicked() {
-                    app.actions.push(Action::OpenUrl(link.url.clone()));
-                }
+                link_row(app, ui, link, None);
             }
         });
+}
+
+/// One link's row: its title, the chat where `name` says, the site and day.
+pub(super) fn link_row(app: &mut App, ui: &mut egui::Ui, link: &ChatLink, name: Option<&str>) {
+    let title = link.title.as_deref().unwrap_or(&link.url);
+    let mut detail = Vec::new();
+    detail.extend(name.map(str::to_owned));
+    detail.push(domain(&link.url));
+    detail.push(crate::util::chat_stamp(app.locale, link.timestamp));
+    if item_row(app, ui, Icon::ExternalLink, title, &detail.join(" · ")).clicked() {
+        app.actions.push(Action::OpenUrl(link.url.clone()));
+    }
 }
 
 /// One document or link row: an icon in a tile, a title, and a detail line.

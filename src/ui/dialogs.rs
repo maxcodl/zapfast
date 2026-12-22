@@ -12,6 +12,7 @@ pub(crate) fn modal_id() -> egui::Id {
 }
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
+    super::all_media::release(app, ctx);
     let Some(dialog) = app.dialog.clone() else {
         return;
     };
@@ -20,10 +21,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .fill(palette.overlay)
         .stroke(Stroke::new(1.0, palette.outline))
         .corner_radius(CornerRadius::same(theme::RADIUS + 4))
-        .inner_margin(Margin::same(if matches!(dialog, Dialog::Forward { .. }) {
-            12
-        } else {
-            22
+        .inner_margin(Margin::same(match dialog {
+            // Its tiles reach the window's edge.
+            Dialog::AllMedia => 0,
+            Dialog::Forward { .. } => 12,
+            _ => 22,
         }))
         .shadow(palette.modal_shadow());
     let response = egui::Modal::new(modal_id())
@@ -32,6 +34,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.set_width(match dialog {
                 Dialog::Shortcuts => shortcuts_width(ui.ctx().content_rect().width()),
+                Dialog::AllMedia => super::all_media::size(ui.ctx()).x,
                 Dialog::About => 380.0,
                 Dialog::ConfirmUnlink => 380.0,
                 Dialog::ConfirmRemoveAccount(_) => 380.0,
@@ -95,6 +98,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 } => interactive_list(app, ui, &chat, &message, button),
                 Dialog::Labels => super::labels::manager(app, ui, &palette),
                 Dialog::Shortcuts => shortcuts(app, ui),
+                Dialog::AllMedia => super::all_media::show(app, ui),
                 Dialog::About => about(app, ui),
                 Dialog::ConfirmUnlink => confirm_unlink(app, ui),
                 Dialog::ConfirmRemoveAccount(id) => confirm_remove(app, ui, id),

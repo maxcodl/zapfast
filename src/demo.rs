@@ -3455,6 +3455,25 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     message.status = crate::model::Delivery::Failed;
                 }
             }
+            // The media window over the chats, on each of its tabs.
+            "all-media" | "all-media-docs" | "all-media-links" => {
+                let rows = app
+                    .conversations
+                    .values()
+                    .flat_map(|conversation| conversation.messages.clone())
+                    .collect();
+                app.dialog = Some(Dialog::AllMedia);
+                app.all_media.tab = Some(match page {
+                    "all-media-docs" => MediaTab::Docs,
+                    "all-media-links" => MediaTab::Links,
+                    _ => MediaTab::Media,
+                });
+                app.all_media.answer(Ok(ChatMedia::collect(
+                    String::new(),
+                    rows,
+                    crate::model::MEDIA_LIST_LIMIT,
+                )));
+            }
             "info" | "info-media" | "info-docs" | "info-links" => {
                 let view = match part {
                     "info-media" => InfoView::Media(MediaTab::Media),
@@ -10778,6 +10797,9 @@ mod tests {
             "info-media",
             "info-docs",
             "info-links",
+            "all-media",
+            "all-media-docs",
+            "all-media-links",
             "group-info",
             "group-info-rename",
             "group-info-locked",
@@ -26227,6 +26249,66 @@ mod tests {
         }
     }
 
+    /// The media window lists what every chat shared. Drawing and scrolling
+    /// it asks WhatsApp for nothing; a click opens the picture over it.
+    #[test]
+    fn the_media_window_asks_for_nothing_until_a_tile_is_clicked() {
+        let mut app = app();
+        let (backend, mut commands) = crate::backend::Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("all-media"));
+        for media in app
+            .all_media
+            .listing
+            .as_mut()
+            .expect("listed")
+            .media
+            .iter_mut()
+        {
+            let media = media.content.media_at_mut(None).expect("a file");
+            media.path = None;
+            media.state = crate::model::MediaState::Idle;
+        }
+        while commands.try_recv().is_ok() {}
+        for _ in 0..4 {
+            frame_sized(&mut app, &ctx, 1180.0, Vec::new());
+        }
+        let asked = |commands: &mut tokio::sync::mpsc::UnboundedReceiver<_>| {
+            std::iter::from_fn(|| commands.try_recv().ok())
+                .filter(|command| matches!(command, crate::backend::Command::Download { .. }))
+                .count()
+        };
+        // The chat under the window downloads its own bubbles as ever; what
+        // the window lists from other chats stays where it is.
+        let open = app.open_chat.clone();
+        assert!(
+            app.all_media
+                .listing
+                .as_ref()
+                .expect("listed")
+                .media
+                .iter()
+                .filter(|row| Some(&row.chat) != open.as_ref())
+                .all(|row| row.content.media().expect("a file").state
+                    == crate::model::MediaState::Idle),
+            "drawing a tile starts no download"
+        );
+        asked(&mut commands);
+        let newest = app.all_media.listing.as_ref().expect("listed").media[0].clone();
+        app.actions.push(crate::model::Action::ViewShared {
+            chat: newest.chat,
+            message: newest.id,
+            path: None,
+        });
+        frame_sized(&mut app, &ctx, 1180.0, Vec::new());
+        assert!(app.image_preview.is_some(), "the viewer opens");
+        assert_eq!(app.dialog, Some(Dialog::AllMedia), "over the window");
+        frame_sized(&mut app, &ctx, 1180.0, Vec::new());
+        assert_eq!(asked(&mut commands), 1, "and fetches that one file");
+    }
+
     /// Every painted copy of `needle` in `shapes`: its ink's top and bottom
     /// (the glyphs' own pixels, not the line box) and its galley's rect.
     fn painted_ink(
@@ -30570,7 +30652,7 @@ mod rail_tests {
     }
 
     /// The rail stands at the window's left edge beside the list, with Chats
-    /// and Calls at its top and Starred, Settings and our avatar at its foot;
+    /// and Calls at its top and Starred, Settings, Media and our avatar at its foot;
     /// with the list hidden, the chats' avatars fill it between the two. On
     /// macOS it starts below the traffic lights.
     #[test]
@@ -30594,6 +30676,7 @@ mod rail_tests {
             let shown_starred = starred;
             let settings = destination_rect(&ctx, Destination::Settings);
             let shown_settings = settings;
+            let media = destination_rect(&ctx, Destination::Media);
             let me = stop_rect(&ctx, Stop::Profile).expect("our avatar is drawn");
             for rect in top.iter().chain([&starred, &settings, &me]) {
                 assert!(rail.contains_rect(*rect), "{macos}: {rect:?} in {rail:?}");
@@ -30616,9 +30699,10 @@ mod rail_tests {
             );
             assert_eq!(starred.size(), egui::vec2(36.0, 36.0));
             assert!(
-                (me.top() - settings.bottom() - 8.0).abs() < 0.5
+                (media.top() - settings.bottom() - 8.0).abs() < 0.5
+                    && (me.top() - media.bottom() - 8.0).abs() < 0.5
                     && (rail.bottom() - me.bottom() - 8.0).abs() < 0.5,
-                "{macos}: Settings, our avatar and the edge 8 points apart: {settings:?} {me:?}"
+                "{macos}: Settings, Media, our avatar and the edge 8 points apart: {settings:?} {media:?} {me:?}"
             );
             assert_eq!(settings.size(), egui::vec2(36.0, 36.0));
             assert_eq!(me.size(), egui::vec2(32.0, 32.0));

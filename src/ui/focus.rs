@@ -45,6 +45,7 @@ pub enum Stop {
     Archived,
     Locked,
     Settings,
+    AllMedia,
     Profile,
     Back,
     NewChat,

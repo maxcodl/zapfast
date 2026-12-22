@@ -10,7 +10,7 @@ use egui::{Frame, Margin, Rect, Sense, Vec2, vec2};
 
 use crate::app::App;
 use crate::i18n::gettext;
-use crate::model::{Action, Page};
+use crate::model::{Action, Dialog, Page};
 use crate::theme::{self, Icon, Palette};
 
 use super::focus::{Stop, TabStop};
@@ -106,6 +106,8 @@ pub enum Destination {
     Archived,
     Locked,
     Settings,
+    /// The window with every chat's media.
+    Media,
 }
 
 impl Destination {
@@ -123,6 +125,8 @@ impl Destination {
             Self::Archived => chats && app.show_archived,
             Self::Locked => chats && app.locked_folder_open(),
             Self::Settings => matches!(app.page, Page::Settings | Page::Wallpaper),
+            // A window over the page, which stays lit under it.
+            Self::Media => false,
         }
     }
 
@@ -143,7 +147,7 @@ impl Destination {
         let mut actions = Vec::new();
         // Every other destination but Settings leaves every account's
         // unread chats, which are not a toggle either.
-        if app.show_all_unread && !matches!(self, Self::AllUnread | Self::Settings) {
+        if app.show_all_unread && !matches!(self, Self::AllUnread | Self::Settings | Self::Media) {
             actions.push(Action::ShowAllUnread(false));
         }
         let to_chats = |actions: &mut Vec<Action>| {
@@ -209,6 +213,7 @@ impl Destination {
                 }
             }
             Self::Settings => actions.push(Action::ToggleSettings),
+            Self::Media => actions.push(Action::ShowDialog(Dialog::AllMedia)),
         }
         actions
     }
@@ -268,6 +273,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
             Destination::Archived,
             Destination::Locked,
             Destination::Settings,
+            Destination::Media,
         ]
         .into_iter()
         .filter(|destination| destination.offered(app))
@@ -488,6 +494,11 @@ fn destination_button(
                 gettext(app.locale, "Unread in every account").into_owned(),
             )
         }
+        Destination::Media => (
+            Icon::Images,
+            Stop::AllMedia,
+            gettext(app.locale, "Media from all chats").into_owned(),
+        ),
         Destination::Starred => (
             Icon::Star,
             Stop::Starred,

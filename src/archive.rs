@@ -2199,6 +2199,27 @@ impl Archive {
     /// chat's pictures and videos, its documents, and its text messages that
     /// hold a web link, each kind newest first and cut at `limit`.
     pub fn media_docs_links(&self, chat: &str, limit: usize) -> Result<Vec<Message>> {
+        self.shared_rows(Some(chat), limit)
+    }
+
+    /// The same rows from every chat but the locked ones and the channels.
+    pub fn all_media_docs_links(&self, limit: usize) -> Result<Vec<Message>> {
+        self.shared_rows(None, limit)
+    }
+
+    /// Which rows [`Self::shared_rows`] reads, with the chat as `?1`.
+    fn shared_scope(chat: Option<&str>) -> &'static str {
+        match chat {
+            Some(_) => "chat = ?1",
+            None => {
+                "?1 IS NULL AND chat NOT LIKE '%@newsletter'
+                 AND chat NOT IN (SELECT id FROM chats WHERE locked = 1)"
+            }
+        }
+    }
+
+    fn shared_rows(&self, chat: Option<&str>, limit: usize) -> Result<Vec<Message>> {
+        let scope = Self::shared_scope(chat);
         let mut rows = self.rows_of_kind(chat, "IN ('image', 'video')", limit)?;
         rows.extend(self.rows_of_kind(chat, "= 'document'", limit)?);
         // Only text rows with a preview or an address that names its scheme
@@ -2211,7 +2232,7 @@ impl Archive {
         let sql = format!(
             "SELECT {BARE_COLUMNS}
              FROM messages
-             WHERE chat = ?1 AND json_valid(content)
+             WHERE {scope} AND json_valid(content)
                AND json_extract(content, '$.kind') = 'text'
                AND (json_extract(content, '$.preview') IS NOT NULL
                     OR json_extract(content, '$.text') LIKE '%http://%'
@@ -2235,13 +2256,14 @@ impl Archive {
         Ok(rows)
     }
 
-    /// One chat's newest messages whose content kind matches the SQL
-    /// comparison `kinds`, such as `= 'document'`.
-    fn rows_of_kind(&self, chat: &str, kinds: &str, limit: usize) -> Result<Vec<Message>> {
+    /// The newest messages of `chat`, or of every listed chat, whose content
+    /// kind matches the SQL comparison `kinds`, such as `= 'document'`.
+    fn rows_of_kind(&self, chat: Option<&str>, kinds: &str, limit: usize) -> Result<Vec<Message>> {
+        let scope = Self::shared_scope(chat);
         let sql = format!(
             "SELECT {SEARCH_COLUMNS}
              FROM messages
-             WHERE chat = ?1 AND json_valid(content)
+             WHERE {scope} AND json_valid(content)
                AND json_extract(content, '$.kind') {kinds}
              ORDER BY timestamp DESC, rowid DESC
              LIMIT ?2"
@@ -8060,6 +8082,36 @@ mod media_path_tests {
             .clear_media_path("a@s.whatsapp.net", "p1")
             .expect("cleared");
         assert!(archive.media_paths().expect("lists").is_empty());
+    }
+
+    /// The info panel's media, documents and links come from one chat only,
+    /// newest first, without stickers, audio, deleted or phone-only rows, and
+    /// without text that holds no link.
+    #[test]
+    fn every_chats_media_leaves_out_locked_chats_and_channels() {
+        let archive = Archive::in_memory().expect("opens");
+        for (time, chat) in [
+            "1@s.whatsapp.net",
+            "2@s.whatsapp.net",
+            "3@s.whatsapp.net",
+            "4@newsletter",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            archive.ensure_chat(chat, "Fixture").expect("chat");
+            let mut row = super::tests::message(chat, chat, time as i64, false);
+            row.content = Content::text("see https://example.com");
+            archive.insert_message(&row, None).expect("files");
+        }
+        archive.set_locked("2@s.whatsapp.net", true).expect("locks");
+        let listed: Vec<String> = archive
+            .all_media_docs_links(10)
+            .expect("lists")
+            .into_iter()
+            .map(|row| row.chat)
+            .collect();
+        assert_eq!(listed, ["3@s.whatsapp.net", "1@s.whatsapp.net"]);
     }
 
     /// The info panel's media, documents and links come from one chat only,

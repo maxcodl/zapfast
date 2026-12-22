@@ -1002,7 +1002,13 @@ the link only while the details are open, never on disk.
 
 **Media, links and docs** in the panel lists the photos and videos, the
 documents, and the links shared in the chat, newest first: click a photo or a
-document to go to its message, or a link to open it in the browser.
+video to open it in the viewer, a document to go to its message, or a link to
+open it in the browser. Right-click a photo or a video for **Go to message**.
+Downloaded photos are drawn sharp; the others show WhatsApp's small preview
+until you click them, since looking through the list downloads nothing.
+The button above your picture at the bottom of the left rail opens **Media from
+all chats**, the same three lists for every chat at once, with a search and an
+order. Locked chats and channels are left out.
 The square thumbnails here and along the media viewer's bottom edge show a
 centered crop without stretching the picture; opening it shows the full image.
 Press Escape to go back to the overview, and again to close the panel. Drag its
