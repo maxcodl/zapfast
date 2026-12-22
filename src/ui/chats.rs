@@ -1007,6 +1007,7 @@ fn all_unread_row(app: &App, ui: &mut egui::Ui, row: &crate::app::UnreadRow) -> 
                 hovered: response.hovered(),
                 title: &row.title,
                 id: &row.chat,
+                count_id: response.id,
                 picture: row.picture.as_deref(),
                 disappearing: false,
                 last_activity: row.last_activity,
@@ -2036,6 +2037,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                 hovered: response.hovered(),
                 title: &title,
                 id: &chat.id,
+                count_id: response.id,
                 picture: picture.as_deref(),
                 disappearing: chat.disappearing_timer().is_some(),
                 last_activity: chat.last_activity,
@@ -2190,6 +2192,8 @@ struct RowHead<'a> {
     hovered: bool,
     title: &'a str,
     id: &'a str,
+    /// Names the row's unread count, for its rolling number.
+    count_id: egui::Id,
     picture: Option<&'a std::path::Path>,
     disappearing: bool,
     /// When the chat last moved, for the time in its corner; 0 for none.
@@ -2294,7 +2298,7 @@ fn paint_row_head(
         let width = widgets::unread_indicator(
             ui,
             palette,
-            ui.id().with(("unread", head.id)),
+            head.count_id,
             pos2(badge_right - 10.0, line_y + 8.0),
             head.count,
             head.marked_unread,
