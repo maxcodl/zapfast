@@ -19,7 +19,18 @@ const BUDGET: usize = 48 * 1024 * 1024;
 /// (GIF, WebP, SVG). 96 such images fill the budget.
 const UNSIZED: usize = BUDGET / 96;
 
+/// Decoded profile pictures kept resident, in bytes, apart from [`BUDGET`]:
+/// sharing it, a few photos pushed every picture out of the chat list, whose
+/// rows fell back to their initials until each was decoded again. One takes
+/// 16 to 36 KB there, so this is hundreds of chats.
+const PORTRAITS: usize = 16 * 1024 * 1024;
+
+/// What a profile picture still being decoded counts against [`PORTRAITS`].
+const UNSIZED_PORTRAIT: usize = 64 * 1024;
+
 struct Entry {
+    /// Whether it is a profile picture, held to a budget of its own.
+    portrait: bool,
     /// Frame the image was last drawn on.
     frame: u64,
     /// Whether its bytes are registered with egui's byte loader. egui drops
@@ -33,6 +44,7 @@ struct Entry {
 impl Entry {
     fn new(frame: u64, registered: bool) -> Self {
         Self {
+            portrait: false,
             frame,
             registered,
             bytes: None,
@@ -40,7 +52,11 @@ impl Entry {
     }
 
     fn cost(&self) -> usize {
-        self.bytes.unwrap_or(UNSIZED)
+        self.bytes.unwrap_or(if self.portrait {
+            UNSIZED_PORTRAIT
+        } else {
+            UNSIZED
+        })
     }
 }
 
@@ -80,13 +96,26 @@ pub fn include(ctx: &egui::Context, uri: &str, bytes: &[u8]) {
 
 /// Marks an image URI as drawn this frame.
 pub fn touch(ctx: &egui::Context, uri: &str) {
+    touch_as(ctx, uri, false);
+}
+
+/// Marks a profile picture as drawn this frame, held to [`PORTRAITS`].
+pub fn touch_portrait(ctx: &egui::Context, uri: &str) {
+    touch_as(ctx, uri, true);
+}
+
+fn touch_as(ctx: &egui::Context, uri: &str, portrait: bool) {
     let frame = ctx.cumulative_frame_nr();
     let registry = registry(ctx);
     let mut entries = registry.0.lock().unwrap_or_else(|p| p.into_inner());
     match entries.get_mut(uri) {
         Some(entry) => entry.frame = frame,
         None => {
-            entries.insert(uri.to_owned(), Entry::new(frame, false));
+            let entry = Entry {
+                portrait,
+                ..Entry::new(frame, false)
+            };
+            entries.insert(uri.to_owned(), entry);
         }
     }
 }
@@ -129,7 +158,8 @@ pub fn forget(ctx: &egui::Context, uri: &str) {
 }
 
 /// Forgets the images that have not been drawn for the longest, until the
-/// rest fit in the budget (48 MiB of decoded pixels).
+/// rest fit in the budget (48 MiB of decoded pixels, and 16 MiB more for
+/// profile pictures).
 ///
 /// Images the current frame drew are never forgotten, so a frame that shows
 /// more than the budget holds does not reload them on the next one.
@@ -138,24 +168,30 @@ pub fn sweep(ctx: &egui::Context) {
     let stale: Vec<String> = {
         let registry = registry(ctx);
         let mut entries = registry.0.lock().unwrap_or_else(|p| p.into_inner());
-        let mut held: usize = entries.values().map(Entry::cost).sum();
-        if held <= BUDGET {
-            return;
-        }
-        let mut idle: Vec<(u64, String, usize)> = entries
-            .iter()
-            .filter(|(_, entry)| entry.frame < frame)
-            .map(|(uri, entry)| (entry.frame, uri.clone(), entry.cost()))
-            .collect();
-        idle.sort_unstable();
         let mut stale = Vec::new();
-        for (_, uri, cost) in idle {
-            if held <= BUDGET {
-                break;
+        for (portrait, budget) in [(false, BUDGET), (true, PORTRAITS)] {
+            let group = || {
+                entries
+                    .iter()
+                    .filter(|(_, entry)| entry.portrait == portrait)
+            };
+            let mut held: usize = group().map(|(_, entry)| entry.cost()).sum();
+            if held <= budget {
+                continue;
             }
-            held -= cost;
-            entries.remove(&uri);
-            stale.push(uri);
+            let mut idle: Vec<(u64, String, usize)> = group()
+                .filter(|(_, entry)| entry.frame < frame)
+                .map(|(uri, entry)| (entry.frame, uri.clone(), entry.cost()))
+                .collect();
+            idle.sort_unstable();
+            for (_, uri, cost) in idle {
+                if held <= budget {
+                    break;
+                }
+                held -= cost;
+                entries.remove(&uri);
+                stale.push(uri);
+            }
         }
         stale
     };
@@ -190,6 +226,21 @@ mod tests {
 
     /// How many images of unknown size the budget holds.
     const UNSIZED_RESIDENT: usize = BUDGET / UNSIZED;
+
+    #[test]
+    fn photos_never_push_a_profile_picture_out() {
+        let ctx = context();
+        touch_portrait(&ctx, "file://portrait");
+        for index in 0..UNSIZED_RESIDENT * 2 {
+            frame(&ctx);
+            touch(&ctx, &uri(index));
+            sweep(&ctx);
+        }
+        let registry = registry(&ctx);
+        let entries = registry.0.lock().unwrap();
+        assert!(entries.contains_key("file://portrait"));
+        assert!(!entries.contains_key(&uri(0)), "old photos still go");
+    }
 
     /// Answers in the same frame, so a test can watch a texture being
     /// allocated without waiting on a decoding thread.

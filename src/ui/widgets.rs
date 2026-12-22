@@ -405,7 +405,13 @@ pub fn paint_avatar(
     if let Some(picture) = picture {
         // Decoded at the size drawn: a profile picture is 640 pixels a
         // side, and the chat list shows dozens of them at a tenth of that.
-        let image = scaled_image(ui, picture, Vec2::splat(size))
+        let uri = crate::bounded_image::scaled_uri(
+            picture,
+            Vec2::splat(size),
+            ui.ctx().pixels_per_point(),
+        );
+        crate::image_cache::touch_portrait(ui.ctx(), &uri);
+        let image = egui::Image::new(uri)
             .fit_to_exact_size(Vec2::splat(size))
             .corner_radius(size / 2.0);
         match image.load_for_size(ui.ctx(), Vec2::splat(size)) {
