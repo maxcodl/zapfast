@@ -534,13 +534,16 @@ pub fn results(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str) {
                     let (rect, _) =
                         ui.allocate_exact_size(vec2(width, label.size().y), Sense::hover());
                     label.paint(ui, rect.min, palette.text);
-                    theme::text(
-                        ui,
-                        crate::i18n::ngettext(locale, "{} vote", "{} votes", count as u32)
-                            .replace("{}", &count.to_string()),
-                        theme::regular(12.0),
-                        palette.secondary,
-                    );
+                    // Against the edge, so "1 vote" ends where "2 votes" does.
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        theme::text(
+                            ui,
+                            crate::i18n::ngettext(locale, "{} vote", "{} votes", count as u32)
+                                .replace("{}", &count.to_string()),
+                            theme::regular(12.0),
+                            palette.secondary,
+                        );
+                    });
                 });
                 ui.ctx().data_mut(|data| {
                     data.insert_temp(

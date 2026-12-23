@@ -447,15 +447,19 @@ fn destination_button(
     let lit = destination.lit(app);
     let mut badge = 0;
     let (icon, stop, label) = match destination {
-        Destination::Chats => (
-            Icon::MessageCircle,
-            Stop::Chats,
-            format!(
-                "{} ({})",
-                gettext(app.locale, "Chats"),
-                super::keys::label("Ctrl+Shift+1")
-            ),
-        ),
+        Destination::Chats => {
+            // As the app icon counts them: muted chats stay out.
+            badge = app.unread_chat_count();
+            (
+                Icon::MessageCircle,
+                Stop::Chats,
+                format!(
+                    "{} ({})",
+                    gettext(app.locale, "Chats"),
+                    super::keys::label("Ctrl+Shift+1")
+                ),
+            )
+        }
         Destination::Calls => (
             Icon::Phone,
             Stop::Calls,

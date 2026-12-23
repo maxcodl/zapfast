@@ -715,7 +715,7 @@ fn hit_row(
         let mut x = left;
         if hit.from_me {
             let ticks = Rect::from_center_size(pos2(x + 8.0, line_y + 9.0), Vec2::splat(16.0));
-            widgets::ticks(ui, &palette, ticks, hit.status);
+            widgets::ticks(ui, &palette, ticks, hit_delivery(app, hit));
             x += 20.0;
         } else if let Some(who) = &who {
             let name = widgets::line(
@@ -747,6 +747,17 @@ fn hit_row(
         return true;
     }
     false
+}
+
+/// The ticks a result shows: the same as its message in the chat.
+pub(crate) fn hit_delivery(app: &App, hit: &Message) -> crate::model::Delivery {
+    super::conversation::display_delivery(
+        hit.status,
+        hit.from_me,
+        ChatKind::from_id(&hit.chat),
+        app.account_receipts_off,
+        super::conversation::is_voice_note(hit),
+    )
 }
 
 /// The part of `line` a one-line preview shows, and where `query` sits in

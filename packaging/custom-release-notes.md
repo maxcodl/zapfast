@@ -21,13 +21,20 @@ Windows may say it does not know this app, because it is not signed. Choose **Mo
 
 ## New
 
-- **Cleaner link cards.** The picture of a link to Instagram, TikTok, X, YouTube, Reddit, Bluesky or Pixiv now fills the message to its edges, with the same round corners.
-- **A button in place of the long address.** "View on Instagram" (or the site's own name) sits under the card and opens the post. If you or they wrote something with the link, those words and the link stay.
-- **Tidier lines.** The title, the site and the video's length start on one line, and the time sits beside the site's name. Only the first message after the other person's has a tail.
+- **A number on the Chats button.** It shows how many chats are unread, as Archived already did. Muted and archived chats are not counted.
 
-## Since 1.2.1
+## Fixed
 
-- **Play the video in the chat.** With **Settings > Chats > Show public posts** on, click the picture to play it. If one site cannot show a post, ZapFast tries the next one by itself. Each site it asks sees which post you looked at and your internet address, never your chats. YouTube opens in your browser.
+- **Ticks stay grey when your read receipts are off.** When someone opened a View once photo or played a voice message, everything you had sent before it turned blue. Messages that already turned blue are grey again, in chat search too.
+- **Older voice messages are no longer marked as listened to** when someone opens or plays a newer message.
+- **Sharp photos in replies.** A reply to a photo shows the real photo once it is on your PC, not the small blurry one.
+
+- **Typing boxes in pop-ups can be seen.** In some themes the boxes for polls, locations, dates, codes and names had the same colour as the window around them.
+- **Alignment.** The file name sits in the middle of a document card, the time on calls you made reaches the edge, and vote counts line up.
+
+## Since 1.2
+
+- **Big cards for links,** with a button that opens the post. With **Settings > Chats > Show public posts** on, click the picture to play its video. Each site ZapFast asks sees which post you looked at and your internet address, never your chats. YouTube opens in your browser.
 - **The sticker picker opens without the long wait.** Emoji tags follow in the background, so searching by emoji can miss some for the first minute.
 
 ## Good to know

@@ -7321,40 +7321,44 @@ const QUOTE_RADIUS: u8 = 6;
 /// Side of the small picture at the end of a quoted photo or video.
 const QUOTE_PICTURE: f32 = 46.0;
 
-/// The small picture of a quoted photo or video, while the chat still holds
-/// the message it quotes.
-fn quoted_picture(
+/// The pictures of a quoted photo or video to paint one over the other, while
+/// the chat still holds the message it quotes.
+fn quoted_pictures(
     ctx: &egui::Context,
     view: &View<'_>,
     quoted: &crate::model::Quoted,
-) -> Option<String> {
+) -> Vec<String> {
     if let Some(bytes) = quoted.picture.as_deref() {
-        return Some(thumbnail_uri(
-            ctx,
-            crate::model::STATUS_CHAT,
-            &quoted.id,
-            bytes,
-        ));
+        let chat = crate::model::STATUS_CHAT;
+        return vec![thumbnail_uri(ctx, chat, &quoted.id, bytes)];
     }
-    let message = view
-        .messages
+    view.messages
         .iter()
         .rev()
-        .find(|message| message.id == quoted.id)?;
-    let (Content::Image { media, .. } | Content::Video { media, .. }) = &message.content else {
-        return None;
+        .find(|message| message.id == quoted.id)
+        .map(|message| message_pictures(ctx, message))
+        .unwrap_or_default()
+}
+
+/// A photo or video's blurry thumbnail, then a downloaded photo's own file,
+/// which covers it once it is decoded.
+fn message_pictures(ctx: &egui::Context, message: &Message) -> Vec<String> {
+    let path = match &message.content {
+        Content::Image { media, .. } => media.path.as_ref(),
+        Content::Video { .. } => None,
+        _ => return Vec::new(),
     };
-    if let Some(bytes) = message.thumbnail.as_deref() {
-        return Some(thumbnail_uri(ctx, &message.chat, &message.id, bytes));
-    }
-    let path = media
-        .path
-        .as_ref()
-        .filter(|_| matches!(message.content, Content::Image { .. }))?;
-    let uri =
-        crate::bounded_image::scaled_uri(path, Vec2::splat(QUOTE_PICTURE), ctx.pixels_per_point());
-    crate::image_cache::touch(ctx, &uri);
-    Some(uri)
+    let thumbnail = message
+        .thumbnail
+        .as_deref()
+        .map(|bytes| thumbnail_uri(ctx, &message.chat, &message.id, bytes));
+    let file = path.map(|path| {
+        let side = Vec2::splat(QUOTE_PICTURE);
+        let uri = crate::bounded_image::scaled_uri(path, side, ctx.pixels_per_point());
+        crate::image_cache::touch(ctx, &uri);
+        uri
+    });
+    thumbnail.into_iter().chain(file).collect()
 }
 
 /// Draws a stored quote and routes navigation to its source conversation.
@@ -7448,11 +7452,11 @@ fn quote_block(
             3.0,
         )
     });
-    let picture = quoted_picture(ui.ctx(), view, quoted);
-    let picture_width = if picture.is_some() {
-        QUOTE_PICTURE
-    } else {
+    let pictures = quoted_pictures(ui.ctx(), view, quoted);
+    let picture_width = if pictures.is_empty() {
         0.0
+    } else {
+        QUOTE_PICTURE
     };
     // A sticker's bubble is narrow, so what it answers takes a second line.
     let rows = if reply_media_width(&palette, message, width).is_some() {
@@ -7476,7 +7480,7 @@ fn quote_block(
             let inner_width = (room - picture_width).max(0.0);
             ui.allocate_ui_with_layout(vec2(room, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(room);
-                if picture.is_some() {
+                if !pictures.is_empty() {
                     ui.set_min_height(QUOTE_PICTURE - 11.0);
                 }
                 ui.spacing_mut().item_spacing.y = 1.0;
@@ -7507,9 +7511,7 @@ fn quote_block(
     ui.painter()
         .with_clip_rect(bar.intersect(ui.clip_rect()))
         .rect_filled(response.rect, CornerRadius::same(radius), colours.bar);
-    if let Some(uri) = picture
-        && ui.is_rect_visible(response.rect)
-    {
+    if !pictures.is_empty() && ui.is_rect_visible(response.rect) {
         let mut at = response.rect;
         at.min.x = at.right() - QUOTE_PICTURE;
         let corners = CornerRadius {
@@ -7517,7 +7519,9 @@ fn quote_block(
             se: radius,
             ..CornerRadius::ZERO
         };
-        paint_cover(ui, uri, at, corners);
+        for uri in pictures {
+            paint_cover(ui, uri, at, corners);
+        }
     }
     ui.ctx().data_mut(|data| {
         data.insert_temp(
@@ -7729,6 +7733,16 @@ const FOOTER_MARK_GAP: f32 = 8.0;
 const FOOTER_MARK_SLOT: f32 = FOOTER_MARK + FOOTER_MARK_GAP;
 const FOOTER_STAR: Color32 = Color32::from_rgb(0xEA, 0xB3, 0x08);
 
+/// The room the ticks take after the clock. A call we made has none, and its
+/// clock ends where the others do.
+fn tick_room(message: &Message) -> f32 {
+    if message.from_me && message.status != Delivery::None {
+        19.0
+    } else {
+        0.0
+    }
+}
+
 /// The clock's own width at the footer's size: the floor a footer starts from,
 /// and the one part of it that depends on the reader's clock format.
 fn clock_width(ui: &egui::Ui, message: &Message) -> f32 {
@@ -7782,7 +7796,7 @@ fn footer_width(
         .filter(|shown| *shown)
         .count() as f32
         * FOOTER_MARK_SLOT;
-    time + edited + not_sent + if message.from_me { 19.0 } else { 0.0 } + marks
+    time + edited + not_sent + tick_room(message) + marks
 }
 
 /// Whether the message's time and ticks sit over its picture rather than
@@ -7798,21 +7812,25 @@ fn shown_delivery(view: &View<'_>, message: &Message) -> Delivery {
         message.from_me,
         view.chat.kind,
         view.account_receipts_off,
+        is_voice_note(message),
     )
 }
 
 /// A DM read receipt is not visible in WhatsApp when our account has read
 /// receipts off. Keep the archived status intact, but match that display here.
+/// Only a voice note still shows that it was played: anything else played, such
+/// as an opened view-once photo, was only read.
 pub(super) fn display_delivery(
     status: Delivery,
     from_me: bool,
     chat_kind: crate::model::ChatKind,
     account_receipts_off: bool,
+    voice_note: bool,
 ) -> Delivery {
     if account_receipts_off
         && chat_kind == crate::model::ChatKind::Direct
         && from_me
-        && status == Delivery::Read
+        && (status == Delivery::Read || (status == Delivery::Played && !voice_note))
     {
         Delivery::Delivered
     } else {
@@ -7889,7 +7907,7 @@ fn footer_over_picture(
             Color32::WHITE,
         )
     });
-    let tick_width = if message.from_me { 19.0 } else { 0.0 };
+    let tick_width = tick_room(message);
     let marks = [starred, pinned, deleted.is_some()]
         .into_iter()
         .filter(|shown| *shown)
@@ -8077,7 +8095,7 @@ fn footer(
             palette.text,
         )
     });
-    let tick_width = if message.from_me { 19.0 } else { 0.0 };
+    let tick_width = tick_room(message);
     let width = time.size().x
         + edited.as_ref().map_or(0.0, |galley| galley.size().x + 4.0)
         + failed.as_ref().map_or(0.0, |galley| galley.size().x + 6.0)
@@ -13609,19 +13627,33 @@ fn attachment(
                     theme::icon(ui, Icon::Download, 18.0, palette.secondary);
                 }
             };
+            let detail = match &media.state {
+                MediaState::Failed(error) => {
+                    crate::i18n::gettext(view.locale, "{error}. Click to retry.")
+                        .replace("{error}", error)
+                }
+                _ => detail.to_owned(),
+            };
             let column = |ui: &mut egui::Ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.set_width(attachment_name_width(card));
+                    // The column fills the row from its top; centre its lines
+                    // on the disc.
+                    let below = ui
+                        .painter()
+                        .layout(
+                            detail.clone(),
+                            theme::regular(12.0),
+                            palette.secondary,
+                            attachment_name_width(card),
+                        )
+                        .size()
+                        .y;
+                    let lines = name.size().y + 1.0 + below;
+                    ui.add_space(((52.0 + taller - lines) / 2.0).max(0.0));
                     let (_, rect) = ui.allocate_space(name.size());
                     name.paint(ui, rect.min, palette.text);
-                    let detail = match &media.state {
-                        MediaState::Failed(error) => {
-                            crate::i18n::gettext(view.locale, "{error}. Click to retry.")
-                                .replace("{error}", error)
-                        }
-                        _ => detail.to_owned(),
-                    };
                     theme::text(ui, detail, theme::regular(12.0), palette.secondary);
                 });
             };
@@ -13906,7 +13938,7 @@ fn bottom_filler(viewport: f32, natural: Option<f32>, spacing: f32) -> f32 {
     natural.map_or(0.0, |natural| (viewport - natural - spacing).max(0.0))
 }
 
-fn is_voice_note(message: &Message) -> bool {
+pub(super) fn is_voice_note(message: &Message) -> bool {
     message.content.is_voice_message()
 }
 
@@ -14687,23 +14719,32 @@ mod tests {
         use crate::model::ChatKind;
 
         assert_eq!(
-            display_delivery(Delivery::Read, true, ChatKind::Direct, true),
+            display_delivery(Delivery::Read, true, ChatKind::Direct, true, false),
             Delivery::Delivered
         );
         assert_eq!(
-            display_delivery(Delivery::Played, true, ChatKind::Direct, true),
+            display_delivery(Delivery::Played, true, ChatKind::Direct, true, true),
+            Delivery::Played
+        );
+        // An opened view-once photo, and what was sent before it.
+        assert_eq!(
+            display_delivery(Delivery::Played, true, ChatKind::Direct, true, false),
+            Delivery::Delivered
+        );
+        assert_eq!(
+            display_delivery(Delivery::Played, true, ChatKind::Direct, false, false),
             Delivery::Played
         );
         assert_eq!(
-            display_delivery(Delivery::Read, true, ChatKind::Group, true),
+            display_delivery(Delivery::Read, true, ChatKind::Group, true, false),
             Delivery::Read
         );
         assert_eq!(
-            display_delivery(Delivery::Read, false, ChatKind::Direct, true),
+            display_delivery(Delivery::Read, false, ChatKind::Direct, true, false),
             Delivery::Read
         );
         assert_eq!(
-            display_delivery(Delivery::Read, true, ChatKind::Direct, false),
+            display_delivery(Delivery::Read, true, ChatKind::Direct, false, false),
             Delivery::Read
         );
     }
@@ -14720,12 +14761,12 @@ mod tests {
             Delivery::Failed,
         ] {
             assert_eq!(
-                display_delivery(status, true, ChatKind::Direct, true),
+                display_delivery(status, true, ChatKind::Direct, true, true),
                 status
             );
         }
         assert_eq!(
-            display_delivery(Delivery::Read, true, ChatKind::Broadcast, true),
+            display_delivery(Delivery::Read, true, ChatKind::Broadcast, true, false),
             Delivery::Read
         );
     }
@@ -15119,6 +15160,31 @@ END:VCARD"
             album_picture("two", Some("album-1"), "bob"),
         ];
         assert!(album_run(&senders, 0).is_none());
+    }
+
+    /// A quoted photo shows the downloaded file over its blurry thumbnail,
+    /// and only the thumbnail until there is a file.
+    #[test]
+    fn a_quoted_photo_prefers_its_downloaded_file() {
+        let ctx = egui::Context::default();
+        let photo = |path: Option<&str>| {
+            let mut media = media(Some(400), Some(300));
+            media.path = path.map(Into::into);
+            let mut message = message(Content::Image {
+                media,
+                caption: None,
+                motion: None,
+            });
+            message.thumbnail = Some(vec![1, 2, 3]);
+            message
+        };
+        let small = message_pictures(&ctx, &photo(None));
+        assert_eq!(small.len(), 1);
+        assert!(small[0].starts_with("bytes://thumb-"));
+        let both = message_pictures(&ctx, &photo(Some("photo.jpg")));
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0], small[0]);
+        assert!(both[1].contains("photo.jpg"), "{}", both[1]);
     }
 
     fn message(content: Content) -> Message {
@@ -15743,6 +15809,17 @@ END:VCARD"
             (own - incoming - 19.0).abs() < 0.5,
             "our own messages add the delivery ticks, {own} vs {incoming}"
         );
+    }
+
+    #[test]
+    fn only_a_message_with_ticks_leaves_them_room() {
+        let mut message = crate::archive::tests::message("1@s.whatsapp.net", "m1", 0, true);
+        message.status = Delivery::None;
+        assert_eq!(tick_room(&message), 0.0);
+        for status in [Delivery::Pending, Delivery::Sent, Delivery::Failed] {
+            message.status = status;
+            assert_eq!(tick_room(&message), 19.0);
+        }
     }
 
     #[test]

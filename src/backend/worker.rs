@@ -6034,10 +6034,13 @@ impl Worker {
             "receipt moved {changed} of {} messages in {chat} to {status:?}",
             message_ids.len()
         );
-        // Read receipts advance all earlier messages.
+        // Read receipts advance all earlier messages. A played one says no
+        // more of those than that they were read.
         if status >= Delivery::Read
             && newest > 0
-            && let Ok(ids) = self.archive.advance_statuses(&chat, newest, status, at)
+            && let Ok(ids) = self
+                .archive
+                .advance_statuses(&chat, newest, Delivery::Read, at)
         {
             for id in ids {
                 self.emit_message(&chat, &id);
@@ -6145,7 +6148,7 @@ impl Worker {
                     && let Ok(Some(message)) = self.archive.message(chat, id)
                     && let Ok(ids) =
                         self.archive
-                            .advance_statuses(chat, message.timestamp, status, at)
+                            .advance_statuses(chat, message.timestamp, Delivery::Read, at)
                 {
                     for id in ids {
                         self.emit_message(chat, &id);
@@ -27854,6 +27857,28 @@ mod receipt_tests {
         // A replay of the message does not undo it.
         worker.store_message(incoming("phone", 100), None, None);
         assert_eq!(status(&worker, "phone"), Delivery::Played);
+    }
+
+    /// Opening a view-once photo, or hearing a voice message, says only that
+    /// what was sent before it was read, live or once the message is filed.
+    #[test]
+    fn a_played_receipt_only_reads_the_messages_before_it() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let status =
+            |worker: &Worker, id: &str| worker.archive.message(PEER, id).unwrap().unwrap().status;
+        worker.store_message(own_message("before", 100), None, None);
+        worker.store_message(own_message("opened", 200), None, None);
+        worker.store_message(own_message("after", 300), None, None);
+        worker.on_receipt(&receipt(PEER, &["opened"], ReceiptType::Played));
+        assert_eq!(status(&worker, "before"), Delivery::Read);
+        assert_eq!(status(&worker, "opened"), Delivery::Played);
+        assert_eq!(status(&worker, "after"), Delivery::Sent);
+
+        worker.on_receipt(&receipt(PEER, &["early"], ReceiptType::Played));
+        worker.store_message(own_message("early", 400), None, None);
+        worker.settle_early_receipts(PEER, "early");
+        assert_eq!(status(&worker, "early"), Delivery::Played);
+        assert_eq!(status(&worker, "after"), Delivery::Read);
     }
 
     #[test]

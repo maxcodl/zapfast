@@ -33,6 +33,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .frame(frame)
         .backdrop_color(palette.shadow)
         .show(ctx, |ui| {
+            // The surface colour can be the dialog's own, which hid the fields.
+            ui.visuals_mut().text_edit_bg_color = Some(palette.tint(theme::TINT_FIELD));
             ui.set_width(match dialog {
                 Dialog::Shortcuts => shortcuts_width(ui.ctx().content_rect().width()),
                 Dialog::AllMedia => super::all_media::size(ui.ctx()).x,
@@ -1489,7 +1491,7 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
         });
     }
     Frame::new()
-        .fill(palette.surface)
+        .fill(palette.tint(theme::TINT_FIELD))
         .corner_radius(CornerRadius::same(theme::RADIUS))
         .inner_margin(Margin::symmetric(10, 6))
         .show(ui, |ui| {
@@ -1953,7 +1955,7 @@ fn pair_with_phone(app: &mut App, ui: &mut egui::Ui) {
     let submit = ui.memory(|memory| memory.has_focus(id))
         && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     let field = Frame::new()
-        .fill(palette.surface)
+        .fill(palette.tint(theme::TINT_FIELD))
         .corner_radius(CornerRadius::same(theme::RADIUS))
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
@@ -2039,7 +2041,7 @@ fn new_contact(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(4.0);
     let boxed = |ui: &mut egui::Ui, inner: &mut dyn FnMut(&mut egui::Ui) -> egui::Response| {
         let field = Frame::new()
-            .fill(palette.surface)
+            .fill(palette.tint(theme::TINT_FIELD))
             .corner_radius(CornerRadius::same(theme::RADIUS))
             .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {

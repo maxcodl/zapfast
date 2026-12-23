@@ -3764,7 +3764,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     .flat_map(|conversation| conversation.messages.clone())
                     .collect();
                 app.dialog = Some(Dialog::AllMedia);
-                app.all_media.tab = Some(match page {
+                app.all_media.tab = Some(match part {
                     "all-media-docs" => MediaTab::Docs,
                     "all-media-links" => MediaTab::Links,
                     _ => MediaTab::Media,
@@ -6800,6 +6800,114 @@ mod tests {
                 "option {index}: {row:?}, viewport: {viewport:?}"
             );
         }
+    }
+
+    /// "1 vote" ends under "2 votes", at the row's edge.
+    #[test]
+    fn poll_results_counts_share_an_edge() {
+        let (_, texts) = painted_texts("poll-results");
+        let ends: Vec<f32> = texts
+            .iter()
+            .filter(|(text, _)| ["2 votes", "1 vote", "0 votes"].contains(&text.as_str()))
+            .map(|(_, rect)| rect.right())
+            .collect();
+        assert_eq!(ends.len(), 3, "{ends:?}");
+        assert!(
+            ends.iter().all(|end| (end - ends[0]).abs() <= 1.0),
+            "{ends:?}"
+        );
+    }
+
+    /// A file's name and size centre on its card together.
+    #[test]
+    fn a_document_card_centres_its_words() {
+        let (ctx, texts) = painted_texts("chat");
+        let at = |start: &str| {
+            texts
+                .iter()
+                .find(|(text, _)| text.starts_with(start))
+                .unwrap_or_else(|| panic!("{start} is painted"))
+                .1
+        };
+        let words = at("Notes on the Engine").union(at("12 pages"));
+        let mut app = app();
+        apply_flags(&mut app, Some("chat"));
+        let message = app.conversations[SAMPLES[0].id]
+            .messages
+            .iter()
+            .find(|message| matches!(message.content, Content::Document { .. }))
+            .expect("a document");
+        let bubble = crate::ui::conversation::bubble_id(SAMPLES[0].id, &message.id);
+        let card = ctx
+            .data(|data| data.get_temp::<egui::Rect>(bubble.with("card")))
+            .expect("its card is drawn");
+        assert!(
+            (words.center().y - card.center().y).abs() <= 1.5,
+            "words {words:?}, card {card:?}"
+        );
+    }
+
+    /// A field in a dialog stands out from the dialog, even in a theme whose
+    /// surface colour is the dialog's own.
+    #[test]
+    fn dialog_fields_stand_out_from_the_dialog() {
+        let mut app = app();
+        apply_flags(&mut app, Some("poll-create"));
+        app.palette.overlay = app.palette.surface;
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        render(&mut app, &ctx);
+        let tint = app.palette.tint(crate::theme::TINT_FIELD);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1180.0, 780.0),
+                )),
+                // Past the dialog's fade-in, which thins its colours.
+                time: Some(10.0),
+                ..Default::default()
+            },
+            |ui| app.frame_ui(ui),
+        );
+        output.textures_delta.clear();
+        fn filled(shape: &egui::Shape, fill: egui::Color32) -> usize {
+            match shape {
+                egui::Shape::Rect(rect) => usize::from(rect.fill == fill),
+                egui::Shape::Vec(shapes) => shapes.iter().map(|shape| filled(shape, fill)).sum(),
+                _ => 0,
+            }
+        }
+        let fields: usize = output
+            .shapes
+            .iter()
+            .map(|clipped| filled(&clipped.shape, tint))
+            .sum();
+        assert!(fields >= 4, "the question and three answers, not {fields}");
+    }
+
+    /// Search results in a chat show the ticks the chat itself shows.
+    #[test]
+    fn chat_search_results_hide_reads_with_receipts_off() {
+        use crate::model::Delivery;
+        let mut app = app();
+        apply_flags(&mut app, Some("chat,receipts-off"));
+        let mut hit = app.conversations[SAMPLES[0].id]
+            .messages
+            .iter()
+            .find(|message| message.from_me && matches!(message.content, Content::Text { .. }))
+            .expect("a text of ours")
+            .clone();
+        for status in [Delivery::Read, Delivery::Played] {
+            hit.status = status;
+            assert_eq!(
+                crate::ui::pane::hit_delivery(&app, &hit),
+                Delivery::Delivered
+            );
+        }
+        app.account_receipts_off = false;
+        hit.status = Delivery::Read;
+        assert_eq!(crate::ui::pane::hit_delivery(&app, &hit), Delivery::Read);
     }
 
     #[test]
@@ -32218,6 +32326,31 @@ mod rail_tests {
             );
         }
         frame(app, ctx, width, Vec::new());
+    }
+
+    /// Chats counts the unread chats as the app icon does: without the
+    /// archived and muted ones, and with no badge once all are read.
+    #[test]
+    fn the_rails_chats_button_counts_unread_chats() {
+        let (mut app, ctx) = open("chat", false);
+        for chat in &mut app.chats {
+            chat.unread = 0;
+            chat.marked_unread = false;
+        }
+        let badge = |app: &mut App| {
+            let id = rail::badge_rect_id(Destination::Chats);
+            ctx.data_mut(|data| data.remove::<egui::Rect>(id));
+            frame(app, &ctx, 1000.0, Vec::new());
+            recorded(&ctx, id)
+        };
+        assert_eq!(badge(&mut app), None, "all read");
+        app.chats[1].unread = 3;
+        app.chats[1].muted_until = None;
+        assert_eq!(app.unread_chat_count(), 1);
+        let drawn = badge(&mut app).expect("one unread chat");
+        assert!(rail_rect(&ctx).unwrap().contains_rect(drawn));
+        app.chats[1].archived = true;
+        assert_eq!(badge(&mut app), None, "Archived counts it");
     }
 
     /// A rail count stays inside the rail, on its icon's top-right corner,

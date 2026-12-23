@@ -78,6 +78,7 @@ fn receipts(app: &mut App, ui: &mut egui::Ui, chat: &str, id: &str, message: &Me
         message.from_me,
         crate::model::ChatKind::from_id(chat),
         app.account_receipts_off,
+        super::conversation::is_voice_note(message),
     );
     preview(ui, &palette, app.locale, message, delivery);
     if crate::model::ChatKind::from_id(chat) != crate::model::ChatKind::Group {
@@ -186,6 +187,7 @@ fn direct(app: &App, ui: &mut egui::Ui, message: &Message) {
         message.from_me,
         crate::model::ChatKind::from_id(&message.chat),
         app.account_receipts_off,
+        super::conversation::is_voice_note(message),
     );
     let read = matches!(delivery, Delivery::Read | Delivery::Played);
     let delivered = read || delivery == Delivery::Delivered;

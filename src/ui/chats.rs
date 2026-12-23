@@ -2128,6 +2128,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             )
         } else if let Some(last) = &chat.last {
             let mut prefix = String::new();
+            let marked = widgets::marked_summary(app.locale, &last.full, last.labelled);
             if last.from_me {
                 let tick_rect =
                     Rect::from_center_size(pos2(x + 8.0, line_y + 8.0), Vec2::splat(16.0));
@@ -2140,6 +2141,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                         last.from_me,
                         chat.kind,
                         app.account_receipts_off,
+                        matches!(marked, Some((Icon::Mic, _))),
                     ),
                 );
                 x += 20.0;
@@ -2162,7 +2164,6 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             // The row runs the message's lines together, as WhatsApp and
             // Telegram do, so a short first line reads on to an ellipsis
             // instead of looking like the whole message.
-            let marked = widgets::marked_summary(app.locale, &last.full, last.labelled);
             let icon = marked.as_ref().map(|(icon, _)| (*icon, pos2(x, line_y)));
             if icon.is_some() {
                 x += widgets::SUMMARY_ICON_ROOM;

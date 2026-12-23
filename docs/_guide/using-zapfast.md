@@ -1163,7 +1163,8 @@ A thin rail runs down the left of the chat list: **Chats**, **Calls**,
 macOS) at the top; **Unread in every account** (while two or more numbers are
 linked), **Starred**, **Archived** and **Locked** (while you have archived or
 locked chats), **Settings**, and your own picture (the account switcher) at the
-bottom. The one on screen is lit. The chat list's header keeps its title, **New
+bottom. The one on screen is lit, and **Chats** shows how many chats are unread,
+without muted and archived ones. The chat list's header keeps its title, **New
 chat**, and the button beside it (`Ctrl+B`), which hides the list: the chats'
 avatars then fill the rail between its top and bottom buttons. Unread chats
 show their badge, hovering names a chat, clicking opens it, and `Ctrl+B` or

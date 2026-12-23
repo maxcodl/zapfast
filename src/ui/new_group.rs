@@ -421,7 +421,7 @@ fn naming_details(app: &mut App, ui: &mut egui::Ui, draft: &Draft) -> bool {
     };
     let typed = name.chars().count();
     let field = Frame::new()
-        .fill(palette.surface)
+        .fill(palette.tint(theme::TINT_FIELD))
         .corner_radius(CornerRadius::same(theme::RADIUS))
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {

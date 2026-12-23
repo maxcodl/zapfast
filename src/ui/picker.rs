@@ -1127,7 +1127,7 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         }
         ui.add_space(6.0);
         let field = Frame::new()
-            .fill(palette.surface)
+            .fill(palette.tint(theme::TINT_FIELD))
             .corner_radius(CornerRadius::same(theme::RADIUS))
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
@@ -1844,7 +1844,7 @@ fn new_pack_row(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         let label = gettext(locale, "Create pack");
         let button = theme::soft_button_width(ui, &label, true);
         let field = Frame::new()
-            .fill(palette.surface)
+            .fill(palette.tint(theme::TINT_FIELD))
             .corner_radius(CornerRadius::same(theme::RADIUS))
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
@@ -1894,7 +1894,7 @@ fn import_row(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             + theme::soft_button_width(ui, &open, true)
             + spacing * 2.0;
         let field = Frame::new()
-            .fill(palette.surface)
+            .fill(palette.tint(theme::TINT_FIELD))
             .corner_radius(CornerRadius::same(theme::RADIUS))
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
