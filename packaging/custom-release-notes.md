@@ -1,16 +1,16 @@
-<!-- The release page of the next custom build. windows-build.yml puts the build's number in place of {BUILD}. Rewrite "What's new" for every build. -->
+<!-- The release page of the next version. windows-build.yml puts its number in place of {VERSION}. Rewrite "What's new" for every version. -->
 ## What to download
 
 | Download | Pick this if |
 |---|---|
-| **[ZapFast-{BUILD}-installer.exe](https://github.com/maxcodl/zapfast/releases/download/custom-{BUILD}/ZapFast-{BUILD}-installer.exe)** | **You want ZapFast on your PC. This is the one for almost everyone,** also to update from an older build. |
-| [ZapFast-{BUILD}-portable.zip](https://github.com/maxcodl/zapfast/releases/download/custom-{BUILD}/ZapFast-{BUILD}-portable.zip) | You do not want to install anything. Unzip it and open `zapfast.exe`. |
+| **[ZapFast-{VERSION}-installer.exe](https://github.com/maxcodl/zapfast/releases/download/{VERSION}/ZapFast-{VERSION}-installer.exe)** | **You want ZapFast on your PC. This is the one for almost everyone,** also to update from an older version. |
+| [ZapFast-{VERSION}-portable.zip](https://github.com/maxcodl/zapfast/releases/download/{VERSION}/ZapFast-{VERSION}-portable.zip) | You do not want to install anything. Unzip it and open `zapfast.exe`. |
 
 GitHub adds the two "Source code" files by itself. You do not need them.
 
 **To update:** quit ZapFast from its tray icon, then run the installer. Your chats, settings and linked phone stay as they are.
 
-Windows may say it does not know this app, because this build is not signed. Choose **More info**, then **Run anyway**.
+Windows may say it does not know this app, because it is not signed. Choose **More info**, then **Run anyway**.
 
 ## What's new
 
@@ -27,5 +27,5 @@ Windows may say it does not know this app, because this build is not signed. Cho
 
 ## Good to know
 
-- For 64-bit Windows 10 and 11. This is an unofficial build of [ZapFast](https://github.com/crmne/zapfast), and is not made or supported by its authors or by WhatsApp.
-- It does not update itself. New builds appear on the [releases page](https://github.com/maxcodl/zapfast/releases/latest).
+- For 64-bit Windows 10 and 11. This is an unofficial version of [ZapFast](https://github.com/crmne/zapfast), based on its 0.22.1, and is not made or supported by its authors or by WhatsApp.
+- It does not update itself. New versions appear on the [releases page](https://github.com/maxcodl/zapfast/releases/latest).
