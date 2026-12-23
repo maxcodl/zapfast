@@ -4389,7 +4389,7 @@ impl App {
         }
     }
 
-    fn apply_backend_event(&mut self, event: Event, live: bool) {
+    pub(crate) fn apply_backend_event(&mut self, event: Event, live: bool) {
         match event {
             Event::StorageStats {
                 stats,
@@ -4483,6 +4483,52 @@ impl App {
                 }
             }
             Event::LinkPreview { url, preview } => self.link_preview_arrived(url, preview),
+            Event::LinkCard {
+                chat,
+                message,
+                card,
+            } => {
+                self.link_cards
+                    .entry(chat)
+                    .or_default()
+                    .insert(message, Some(card));
+            }
+            Event::PostVideo {
+                chat,
+                message,
+                video,
+            } => {
+                let wanted = self
+                    .post_wanted
+                    .take_if(|(c, m)| *c == chat && *m == message)
+                    .is_some()
+                    && !self.events_hidden
+                    && self.open_chat.as_deref() == Some(chat.as_str());
+                let state = match video {
+                    Some((path, size)) => {
+                        if wanted {
+                            self.actions.push(Action::PlayVideo {
+                                message: message.clone(),
+                                path: path.clone(),
+                            });
+                        }
+                        crate::model::PostVideo::Ready(path, size)
+                    }
+                    None => {
+                        if wanted {
+                            self.toast(crate::i18n::gettext(
+                                self.locale,
+                                "This video could not be loaded here. Click it again to open it.",
+                            ));
+                        }
+                        crate::model::PostVideo::Failed
+                    }
+                };
+                self.post_videos
+                    .entry(chat)
+                    .or_default()
+                    .insert(message, state);
+            }
             Event::Post { url, post } => {
                 let post = post.map_or(crate::model::Post::Failed, |post| {
                     let size = post.thumbnail.as_deref().and_then(|bytes| {
@@ -5994,6 +6040,10 @@ impl App {
         }
         match &status {
             LinkStatus::Connected => {
+                // Pictures of links that did not come while offline.
+                for cards in self.link_cards.values_mut() {
+                    cards.retain(|_, card| card.is_some());
+                }
                 for conversation in self.conversations.values_mut() {
                     for message in &mut conversation.messages {
                         if let Content::Poll { state, .. } = &mut message.content {
@@ -6074,6 +6124,10 @@ impl App {
                 self.status_viewer = None;
                 self.status_index = 0;
                 self.status_videos_asked.clear();
+                self.posts.clear();
+                self.post_videos.clear();
+                self.post_wanted = None;
+                self.link_cards.clear();
                 self.status_composing = false;
                 self.status_text.clear();
                 self.status_image = None;
@@ -7517,16 +7571,52 @@ impl App {
             url: url.clone(),
             state: LinkPreviewState::Loading,
         });
-        let page = self.post_page(&url);
-        self.backend.send(Command::FetchLinkPreview { url, page });
+        let pages = self.post_pages(&url);
+        self.backend.send(Command::FetchLinkPreview { url, pages });
         None
     }
 
-    /// The page describing the public post at `url`, if posts may be shown.
-    fn post_page(&self, url: &str) -> Option<String> {
-        self.settings
-            .post_previews
-            .then(|| crate::posts::page_for(&self.settings.post_sites, url))?
+    /// The pages describing the public post at `url`, if posts may be shown.
+    fn post_pages(&self, url: &str) -> Vec<String> {
+        if !self.settings.post_previews {
+            return Vec::new();
+        }
+        crate::posts::pages_for(&self.settings.post_sites, url)
+    }
+
+    /// Plays or pauses the video of the post at `link` in the message linking
+    /// to it. Its file comes from the sites listed for the link, so only with
+    /// public posts on.
+    fn play_post(&mut self, chat: ChatId, message: String, link: &str) {
+        use crate::model::PostVideo;
+        let state = self
+            .post_videos
+            .get(&chat)
+            .and_then(|videos| videos.get(&message));
+        match state {
+            Some(PostVideo::Loading) => return,
+            // The cache may have been cleared since.
+            Some(PostVideo::Ready(path, _)) if path.exists() => {
+                let path = path.clone();
+                self.play_video(message, path);
+                return;
+            }
+            _ => {}
+        }
+        let pages = self.post_pages(link);
+        if pages.is_empty() {
+            return;
+        }
+        self.post_videos
+            .entry(chat.clone())
+            .or_default()
+            .insert(message.clone(), PostVideo::Loading);
+        self.post_wanted = Some((chat.clone(), message.clone()));
+        self.backend.send(Command::FetchPostVideo {
+            chat,
+            message,
+            pages,
+        });
     }
 
     /// The composer's preview while it belongs to `text` in `chat` of the
@@ -9542,11 +9632,22 @@ impl App {
                 self.reply_when_loaded = None;
             }
             Action::ShowPost(url) => {
-                if self.posts.get(&url) != Some(&crate::model::Post::Loading)
-                    && let Some(page) = self.post_page(&url)
-                {
+                let pages = self.post_pages(&url);
+                if self.posts.get(&url) != Some(&crate::model::Post::Loading) && !pages.is_empty() {
                     self.posts.insert(url.clone(), crate::model::Post::Loading);
-                    self.backend.send(Command::FetchPost { url, page });
+                    self.backend.send(Command::FetchPost { url, pages });
+                }
+            }
+            Action::PlayPost {
+                chat,
+                message,
+                link,
+            } => self.play_post(chat, message, &link),
+            Action::FetchLinkCard { chat, message } => {
+                let cards = self.link_cards.entry(chat.clone()).or_default();
+                if !cards.contains_key(&message) {
+                    cards.insert(message.clone(), None);
+                    self.backend.send(Command::FetchLinkCard { chat, message });
                 }
             }
             Action::DismissLinkPreview => {

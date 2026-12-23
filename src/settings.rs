@@ -928,7 +928,7 @@ impl Default for Settings {
 ///
 /// 1. The wallpaper colours that were the defaults (Beige, and Black in dark
 ///    mode) become [`WallpaperColor::Theme`], the new default.
-pub const SETTINGS_VERSION: u32 = 1;
+pub const SETTINGS_VERSION: u32 = 2;
 
 /// Optional build-time GIPHY key from `ZAPFAST_GIPHY_KEY`.
 /// The previous name remains accepted for existing build setups.
@@ -1067,6 +1067,9 @@ impl Settings {
             if self.dark_wallpaper_color == WallpaperColor::Black {
                 self.dark_wallpaper_color = WallpaperColor::Theme;
             }
+        }
+        if self.version < 2 {
+            self.post_sites = crate::posts::update_first_sites(&self.post_sites);
         }
         self.version = self.version.max(SETTINGS_VERSION);
     }
@@ -1856,6 +1859,20 @@ mod tests {
             load_from(r#"{"version":1,"wallpaper_color":"beige","dark_wallpaper_color":"black"}"#);
         assert_eq!(settings.wallpaper_color, WallpaperColor::Beige);
         assert_eq!(settings.dark_wallpaper_color, WallpaperColor::Black);
+
+        // A helper left alone gives way to today's list, the reader's own
+        // lines stay, and a helper chosen since sticks.
+        let sites = |version: u32| {
+            load_from(&format!(
+                r#"{{"version":{version},"post_sites":"instagram.com = kkclip.com\nx.com = mine.example"}}"#
+            ))
+            .0
+            .post_sites
+        };
+        let moved = sites(1);
+        assert!(moved.starts_with("instagram.com = www.instagram.com, "));
+        assert!(moved.ends_with("\nx.com = mine.example"));
+        assert_eq!(sites(2), "instagram.com = kkclip.com\nx.com = mine.example");
 
         // A current file round-trips unchanged, image path included.
         let dir = tempfile::tempdir().unwrap();

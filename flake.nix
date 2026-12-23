@@ -154,6 +154,8 @@
             # client is built, and the build sandbox has none, so the updater's
             # test needs cacert's (its setup hook sets SSL_CERT_FILE).
             nativeCheckInputs = [ pkgs.cacert ];
+            # The sandbox has no time zone list either, which the reminders' tests read.
+            preCheck = "export TZDIR=${pkgs.tzdata}/share/zoneinfo";
             ZAPFAST_TEST_RTL_FONT = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSans.ttf";
 
             # Newer nixpkgs' cargoSetupHook (NixOS/nixpkgs#537108) sets

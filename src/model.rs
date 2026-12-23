@@ -692,6 +692,28 @@ pub struct ComposedPreview {
     pub thumbnail: Option<Vec<u8>>,
 }
 
+/// The large picture WhatsApp sends along with some links.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkCard {
+    /// JPEG.
+    pub picture: Vec<u8>,
+    /// In pixels.
+    pub size: (u32, u32),
+    /// Whether the link leads to a video, and how long it is.
+    pub video: bool,
+    pub seconds: Option<u32>,
+}
+
+/// The video of the post a message links to, once the reader played it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PostVideo {
+    Loading,
+    /// The file, with its size in pixels.
+    Ready(PathBuf, Option<(u32, u32)>),
+    /// No site had it, or none in a format that plays here.
+    Failed,
+}
+
 /// The public post behind a link in a message, once the reader asked for it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Post {
@@ -3443,6 +3465,18 @@ pub enum Action {
     DismissLinkPreview,
     /// Shows the public post behind this link in its message.
     ShowPost(String),
+    /// Fetches the large picture sent along with a message's link.
+    FetchLinkCard {
+        chat: ChatId,
+        message: String,
+    },
+    /// Plays or pauses the video of the post at `link` in the message linking
+    /// to it, fetching it first.
+    PlayPost {
+        chat: ChatId,
+        message: String,
+        link: String,
+    },
     /// Starts selecting messages in the open chat with none picked yet.
     StartSelection,
     /// Adds a chat to the forwarding dialog's recipients or removes it,

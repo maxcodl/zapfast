@@ -208,9 +208,11 @@ pub(crate) struct Canceller {
     filled: usize,
     /// The microphone's clock, for its latency.
     input: Option<fastframe_audio::Clock>,
-    /// The reference's and the microphone's energy since the last report, for the log's levels.
+    /// The reference's and the microphone's energy since the last report, and what was sent on
+    /// after the processing, for the log's levels.
     reference: Level,
     capture: Level,
+    sent: Level,
     /// Where the canceller's input and output are saved, when `ZAPFAST_CALL_AUDIO_DUMP` asks.
     dump: Option<super::dump::AudioDump>,
     /// Reference chunks fed since the last microphone chunk, for the dump's order.
@@ -263,6 +265,7 @@ impl Canceller {
             input,
             reference: Level::default(),
             capture: Level::default(),
+            sent: Level::default(),
             dump: match stages {
                 Stages::All => super::dump::AudioDump::from_environment(),
                 #[cfg(test)]
@@ -282,6 +285,7 @@ impl Canceller {
         self.fed = 0;
         // The delay is only a hint, for where the canceller starts looking: it finds it itself.
         self.chain.capture(chunk, Some(delay_ms));
+        self.sent.add(chunk);
         if let Some(dump) = &mut self.dump {
             dump.output(chunk);
         }
@@ -355,12 +359,12 @@ impl Canceller {
     }
 
     /// How much of the echo the canceller takes out, the delay it found, which speaker stream
-    /// the reference comes from, and the reference's and the microphone's levels since the last
-    /// report, for the log: numbers about the signal, never the signal.
+    /// the reference comes from, and the reference's, the microphone's and the sent sound's levels
+    /// since the last report, for the log: numbers about the signal, never the signal.
     pub(crate) fn report(&mut self) -> String {
         let (erle, erl, delay) = self.chain.metrics();
         format!(
-            "echo reduced {erle:.1} dB, echo return loss {erl:.1} dB, delay {delay} ms, speaker stream {}, reference {}, microphone {}",
+            "echo reduced {erle:.1} dB, echo return loss {erl:.1} dB, delay {delay} ms, speaker stream {}, reference {}, microphone {}, sent {}",
             if self.generation == 0 {
                 "none yet".to_owned()
             } else {
@@ -368,6 +372,7 @@ impl Canceller {
             },
             self.reference.take(),
             self.capture.take(),
+            self.sent.take(),
         )
     }
 }
@@ -808,7 +813,8 @@ mod tests {
         assert!(report.contains("speaker stream none yet"), "{report}");
         assert!(report.contains("reference none"), "{report}");
         assert!(report.contains("microphone -6.0 dBFS"), "{report}");
-        assert!(canceller.report().contains("microphone none"));
+        assert!(report.contains("sent "), "{report}");
+        assert!(canceller.report().contains("microphone none, sent none"));
     }
 
     /// The near end alone, after the canceller has learned the room: our own voice must go out as
@@ -836,6 +842,87 @@ mod tests {
                 kept > -3.0,
                 "{stages:?}: our voice came out {kept:.1} dB quieter"
             );
+        }
+    }
+
+    /// How much of our voice survives a long call on earbuds, where the microphone hears at most a
+    /// trace of the peer: our voice's level against the sent one, ten seconds at a time, at the
+    /// levels a real call logged. Run by hand:
+    /// `cargo test earbuds_over_a_long_call -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn earbuds_over_a_long_call() {
+        let seconds = 120.0;
+        let at = |signal: Vec<f32>, dbfs: f64| -> Vec<f32> {
+            let level = db(energy(&signal) / signal.len() as f64);
+            let gain = 10f64.powf((dbfs - level) / 20.0) as f32;
+            signal.into_iter().map(|s| s * gain).collect()
+        };
+        let far = at(speech(seconds, 7, 120.0), -21.0);
+        let near = at(speech(seconds, 31, 210.0), -32.0);
+        let stretch = 10 * RATE as usize;
+        // Turns of six seconds, as two people take them, or both at once.
+        let turn = |index: usize| (index / (6 * RATE as usize)).is_multiple_of(2);
+        for turns in [false, true] {
+            let near: Vec<f32> = near
+                .iter()
+                .enumerate()
+                .map(|(index, s)| if turns && turn(index) { 0.0 } else { *s })
+                .collect();
+            let far: Vec<f32> = far
+                .iter()
+                .enumerate()
+                .map(|(index, s)| if turns && !turn(index) { 0.0 } else { *s })
+                .collect();
+            for hmm in [false, true] {
+                for leak in [0.0_f32, 0.003, 0.02, 0.1] {
+                    let mut settings = settings(Stages::All);
+                    if hmm {
+                        settings.aec3.echo_removal_control.transparent_mode =
+                            sonora_aec3::config::TransparentModeType::Hmm;
+                    }
+                    let mut noise = Noise(99);
+                    // Bluetooth: a clock 100 ppm off, and a delay that jumps by 160 ms and back.
+                    let heard = |index: usize| {
+                        let jump = if (index / (20 * RATE as usize)).is_multiple_of(2) {
+                            480
+                        } else {
+                            3_040
+                        };
+                        let at = (index as f64 * 0.999_9) as usize;
+                        at.checked_sub(jump).map_or(0.0, |at| far[at])
+                    };
+                    let mic: Vec<f32> = near
+                        .iter()
+                        .enumerate()
+                        .map(|(index, near)| heard(index) * leak + near + noise.next() * 0.000_3)
+                        .collect();
+                    let mut canceller = Canceller::new(FarEnd::new(), None, Stages::EchoOnly);
+                    canceller.chain = Chain::new(&settings);
+                    let mut out = Vec::with_capacity(mic.len());
+                    for (far, mic) in far
+                        .as_chunks::<CHUNK>()
+                        .0
+                        .iter()
+                        .zip(mic.as_chunks::<CHUNK>().0)
+                    {
+                        canceller.chain.render(far);
+                        let mut chunk = *mic;
+                        canceller.process(&mut chunk);
+                        out.extend_from_slice(&chunk);
+                    }
+                    let kept: Vec<String> = near
+                        .chunks(stretch)
+                        .zip(out.chunks(stretch))
+                        .map(|(near, out)| format!("{:+.1}", db(energy(out) / energy(near))))
+                        .collect();
+                    println!(
+                        "turns {turns} hmm {hmm} leak {leak}: {} | {}",
+                        kept.join(" "),
+                        canceller.report()
+                    );
+                }
+            }
         }
     }
 

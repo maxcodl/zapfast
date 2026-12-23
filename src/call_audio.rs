@@ -844,7 +844,7 @@ fn read_microphone(
         }
         if replaced > 0 && replaced_logged.elapsed() >= ECHO_REPORT {
             replaced_logged = Instant::now();
-            log::debug!("[CALL] the engine was not reading: {replaced} microphone frames let go");
+            log::info!("[CALL] the engine was not reading: {replaced} microphone frames let go");
             replaced = 0;
         }
     }
@@ -2303,5 +2303,164 @@ mod tests {
         );
         drop(output);
         eprintln!("the speaker took 16 frames without falling back");
+    }
+
+    /// What a call's sound does on this machine's default devices over 70 seconds: a quiet voice
+    /// plays six seconds in twelve, the camera runs from the 20th second to the 40th, and the
+    /// microphone is picked again at the 58th. Prints levels and timings only and keeps no sound.
+    /// `cargo test --lib -- --ignored --nocapture hardware_a_call_with_the_camera`
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "opens this machine's real devices"]
+    async fn hardware_a_call_with_the_camera_on_and_off() {
+        struct Print;
+        impl log::Log for Print {
+            fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+                metadata.target().starts_with("zapfast")
+            }
+            fn log(&self, record: &log::Record<'_>) {
+                if self.enabled(record.metadata()) {
+                    eprintln!("      log: {}", record.args());
+                }
+            }
+            fn flush(&self) {}
+        }
+        let _ = log::set_logger(&Print);
+        log::set_max_level(log::LevelFilter::Debug);
+
+        let far_end = FarEnd::new();
+        let started = Instant::now();
+        let second = move || started.elapsed().as_secs();
+        let peer_talks = |at: u64| at % 12 < 6;
+        let (output, speaker) = AudioOutput::spawn(None, &far_end);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(60));
+            let mut sample = 0_u32;
+            loop {
+                tick.tick().await;
+                let loud = if peer_talks(second()) { 2_500.0 } else { 0.0 };
+                let frame = (0..FRAME_SAMPLES)
+                    .map(|_| {
+                        sample += 1;
+                        let t = sample as f32 / RATE as f32;
+                        let syllable = (std::f32::consts::PI * 4.5 * t).sin().abs();
+                        let buzz: f32 = (1..=12)
+                            .map(|h| {
+                                (std::f32::consts::TAU * 130.0 * h as f32 * t).sin() / h as f32
+                            })
+                            .sum();
+                        (buzz * syllable * loud) as i16
+                    })
+                    .collect();
+                if speaker.send(frame).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let (input, frames) = AudioInput::spawn(None, &far_end);
+        // A microphone other than the default beside it, to tell a silent room from a microphone
+        // that lost the voice.
+        let default = fastframe_audio::input_devices()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|device| device.is_default)
+            .map(|device| device.id.as_str().to_owned());
+        let other = microphones()
+            .into_iter()
+            .map(|(id, _)| id)
+            .find(|id| Some(id) != default.as_ref());
+        let (_beside, beside_frames) = AudioInput::spawn(other, &FarEnd::new());
+        let (mut beside_energy, mut beside_samples) = (0.0_f64, 0_usize);
+        let mut camera = None;
+        let mut picked = false;
+        let (mut energy, mut samples) = (0.0_f64, 0_usize);
+        let (mut last, mut gap, mut shown) = (Instant::now(), Duration::ZERO, 0);
+        while second() < 70 {
+            let at = second();
+            if (20..40).contains(&at) && camera.is_none() {
+                let stop = Arc::new(AtomicBool::new(false));
+                let stopped = Arc::clone(&stop);
+                let thread = std::thread::spawn(move || {
+                    match crate::camera::Source::open(None, (1280, 720), 25) {
+                        Ok(mut source) => {
+                            while !stopped.load(Ordering::Relaxed) {
+                                let _ = source.skip();
+                            }
+                            source.stop();
+                        }
+                        Err(error) => eprintln!("no camera: {error}"),
+                    }
+                });
+                output.relink();
+                camera = Some((stop, Some(thread)));
+            }
+            if at >= 40
+                && let Some((stop, thread)) = &mut camera
+                && let Some(thread) = thread.take()
+            {
+                stop.store(true, Ordering::Relaxed);
+                let _ = tokio::task::spawn_blocking(move || thread.join()).await;
+            }
+            if at >= 58 && !picked {
+                picked = true;
+                input.bind(None);
+            }
+            if let Ok(Ok(frame)) =
+                tokio::time::timeout(Duration::from_millis(200), frames.recv()).await
+            {
+                gap = gap.max(last.elapsed());
+                last = Instant::now();
+                energy += frame
+                    .iter()
+                    .map(|s| (f64::from(*s) / 32_768.0).powi(2))
+                    .sum::<f64>();
+                samples += frame.len();
+            }
+            while let Ok(frame) = beside_frames.try_recv() {
+                beside_energy += frame
+                    .iter()
+                    .map(|s| (f64::from(*s) / 32_768.0).powi(2))
+                    .sum::<f64>();
+                beside_samples += frame.len();
+            }
+            if at >= shown + 2 {
+                eprintln!(
+                    "{at:3} s  camera {}  peer {}  sent {:6.1} dBFS  beside {:6.1} dBFS  {:3} frames  longest gap {:4} ms  mic opens {}  speaker opens {} stalls {}",
+                    if (20..40).contains(&at) { "on " } else { "off" },
+                    if peer_talks(at - 1) {
+                        "talks "
+                    } else {
+                        "silent"
+                    },
+                    10.0 * (energy / samples.max(1) as f64).max(1e-12).log10(),
+                    10.0 * (beside_energy / beside_samples.max(1) as f64)
+                        .max(1e-12)
+                        .log10(),
+                    samples / FRAME_SAMPLES,
+                    gap.as_millis(),
+                    input.opens.load(Ordering::Relaxed),
+                    output.opens.load(Ordering::Relaxed),
+                    output.stalls.load(Ordering::Relaxed),
+                );
+                (energy, samples, gap, shown) = (0.0, 0, Duration::ZERO, at);
+                (beside_energy, beside_samples) = (0.0, 0);
+            }
+        }
+        drop(input);
+        for (id, name) in speakers()
+            .into_iter()
+            .map(|(id, name)| (Some(id), name))
+            .chain([(None, "default".to_owned())])
+        {
+            let before = output.opens.load(Ordering::Relaxed);
+            let asked = Instant::now();
+            output.bind(id);
+            while output.opens.load(Ordering::Relaxed) == before
+                && asked.elapsed() < Duration::from_secs(20)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            eprintln!("switching to {name}: {} ms", asked.elapsed().as_millis());
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
     }
 }

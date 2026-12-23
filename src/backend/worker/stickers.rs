@@ -461,31 +461,44 @@ impl Worker {
         });
     }
 
-    /// The emojis each sticker file is tagged with, read from its metadata
-    /// once per file version.
+    /// The emojis known for each sticker file. New and changed files are read
+    /// on a thread, which lists the stickers again when it found any: the
+    /// picker and arriving messages never wait for thousands of files.
     fn sticker_emojis(&mut self, paths: &[PathBuf]) -> HashMap<PathBuf, Vec<String>> {
-        let mut found = HashMap::new();
-        for path in paths {
-            let Ok(metadata) = std::fs::metadata(path) else {
-                continue;
-            };
-            let stamp = (metadata.len(), metadata.modified().ok());
-            let emojis = match self.emoji_cache.get(path) {
-                Some((seen, emojis)) if *seen == stamp => emojis.clone(),
-                _ => {
-                    let emojis = std::fs::read(path)
-                        .map(|bytes| crate::sticker_meta::emojis(&bytes))
-                        .unwrap_or_default();
-                    self.emoji_cache
-                        .insert(path.clone(), (stamp, emojis.clone()));
-                    emojis
-                }
-            };
-            if !emojis.is_empty() {
-                found.insert(path.clone(), emojis);
-            }
+        let known = paths
+            .iter()
+            .filter_map(|path| Some((path.clone(), self.emoji_cache.get(path)?.1.clone())))
+            .filter(|(_, emojis)| !emojis.is_empty())
+            .collect();
+        if self.emojis_reading {
+            self.emojis_wanted = true;
+            return known;
         }
-        found
+        self.emojis_reading = true;
+        let files: Vec<_> = paths
+            .iter()
+            .map(|path| {
+                let seen = self.emoji_cache.get(path).map(|(stamp, _)| *stamp);
+                (path.clone(), seen)
+            })
+            .collect();
+        let commands = self.commands.clone();
+        std::thread::spawn(move || {
+            let read = files
+                .into_iter()
+                .filter_map(|(path, seen)| {
+                    let metadata = std::fs::metadata(&path).ok()?;
+                    let stamp = (metadata.len(), metadata.modified().ok());
+                    if seen == Some(stamp) {
+                        return None;
+                    }
+                    let emojis = crate::sticker_meta::emojis_in(&path).unwrap_or_default();
+                    Some((path, (stamp, emojis)))
+                })
+                .collect();
+            let _ = commands.send(Command::StickerEmojisRead(read));
+        });
+        known
     }
 
     /// Takes a sticker out of Recent here and on the phone.
@@ -1914,6 +1927,61 @@ mod tests {
         worker.emit_stickers();
 
         assert_eq!(received_listed(&events), Some(vec![newest]));
+    }
+
+    /// The lists go out at once, and again with the tags once those are read.
+    #[test]
+    fn stickers_are_listed_before_their_emojis_are_read() {
+        let (mut worker, _root, events, mut commands) = sticker_worker();
+        let pack = worker.packs_dir().join("Ducks");
+        std::fs::create_dir_all(&pack).expect("pack");
+        let mut plain = Vec::new();
+        image::DynamicImage::new_rgba8(2, 2)
+            .write_to(
+                &mut std::io::Cursor::new(&mut plain),
+                image::ImageFormat::WebP,
+            )
+            .expect("encodes");
+        let info = crate::sticker_meta::StickerInfo {
+            emojis: vec!["🦆".into()],
+            ..Default::default()
+        };
+        let tagged = crate::sticker_meta::write(&plain, &info).expect("tagged");
+        let file = pack.join("000.webp");
+        std::fs::write(&file, tagged).expect("written");
+        let listed = |events: &std::sync::mpsc::Receiver<Event>| {
+            events
+                .try_iter()
+                .filter_map(|event| match event {
+                    Event::Stickers { packs, emojis, .. } => Some((packs.len(), emojis)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        worker.emit_stickers();
+        assert_eq!(listed(&events), [(1, HashMap::new())]);
+        let read = loop {
+            if let Ok(Command::StickerEmojisRead(read)) = commands.try_recv() {
+                break read;
+            }
+            std::thread::yield_now();
+        };
+        assert_eq!(read.len(), 1);
+        worker.emojis_reading = false;
+        worker.emoji_cache.extend(read);
+        worker.emit_stickers();
+        assert_eq!(
+            listed(&events),
+            [(1, HashMap::from([(file, vec!["🦆".to_owned()])]))]
+        );
+        // Nothing changed, so nothing is read again.
+        let again = loop {
+            if let Ok(Command::StickerEmojisRead(read)) = commands.try_recv() {
+                break read;
+            }
+            std::thread::yield_now();
+        };
+        assert!(again.is_empty());
     }
 
     /// A picker opened while lock state was unknown got an empty Received

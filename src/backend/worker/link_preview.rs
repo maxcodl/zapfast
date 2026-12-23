@@ -2,9 +2,14 @@
 //! refuse hosts that point at the reader's own machine or network.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use whatsapp_rust::download::MediaType;
+use whatsapp_rust::wacore::download::Downloadable;
+
+use super::{BaseMessage, wa};
 use crate::model::{ComposedPreview, LinkPreview};
 
 const USER_AGENT: &str = concat!("ZapFast/", env!("CARGO_PKG_VERSION"));
@@ -18,8 +23,11 @@ const POST_USER_AGENT: &str = concat!(
 /// Page and picture together.
 const TOTAL_TIME: Duration = Duration::from_secs(5);
 const MAX_PAGE: usize = 512 * 1024;
-const MAX_IMAGE: usize = 2 * 1024 * 1024;
+pub(super) const MAX_IMAGE: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
+/// The time one site gets to hand over a video, and the most it may send.
+const VIDEO_TIME: Duration = Duration::from_secs(45);
+const MAX_VIDEO: usize = 64 * 1024 * 1024;
 pub(super) const THUMB_SIDE: u32 = 300;
 /// The long side of a post's picture, shown across its message.
 pub(super) const POST_SIDE: u32 = 900;
@@ -39,6 +47,8 @@ pub(super) struct PageMeta {
     pub description: Option<String>,
     /// Already resolved against the page's address; always http or https.
     pub image: Option<String>,
+    /// The page's video or its player, resolved the same way.
+    pub video: Option<String>,
 }
 
 /// Read the metadata from the part of `html` before `</head>` or `<body`.
@@ -98,16 +108,31 @@ pub(super) fn parse_page(html: &str, base: &reqwest::Url) -> PageMeta {
         &["og:description", "twitter:description", "description"],
         DESCRIPTION_CHARS,
     );
-    let image = ["og:image", "twitter:image"].iter().find_map(|wanted| {
-        metas
-            .iter()
-            .filter(|(key, _)| key == wanted)
-            .find_map(|(_, value)| resolve(value, base))
-    });
+    let address = |keys: &[&str]| {
+        keys.iter().find_map(|wanted| {
+            metas
+                .iter()
+                .filter(|(key, _)| key == wanted)
+                .find_map(|(_, value)| resolve(value, base))
+        })
+    };
+    // Instagram's own `og:image` is cut to a square.
+    let image = if base.host_str() == Some("www.instagram.com") {
+        address(&["twitter:image", "og:image"])
+    } else {
+        address(&["og:image", "twitter:image"])
+    };
+    let video = address(&[
+        "og:video:secure_url",
+        "og:video",
+        "og:video:url",
+        "twitter:player:stream",
+    ]);
     PageMeta {
         title,
         description,
         image,
+        video,
     }
 }
 
@@ -473,12 +498,176 @@ fn client(url: &reqwest::Url, agent: &str) -> Option<reqwest::Client> {
 /// linked site is contacted. Gives `None` on any failure or when the page says
 /// nothing; nothing about the link is logged.
 ///
-/// A public post is read from `page` instead, and still named by its `url`.
-pub(super) async fn fetch(url: String, page: Option<String>, side: u32) -> Option<ComposedPreview> {
-    tokio::time::timeout(TOTAL_TIME, fetch_inner(url, page, side))
+/// A public post is read from `pages` instead, one after the other until one
+/// has its picture, and still named by its `url`.
+pub(super) async fn fetch(url: String, pages: Vec<String>, side: u32) -> Option<ComposedPreview> {
+    let read = async |page| {
+        tokio::time::timeout(TOTAL_TIME, fetch_inner(url.clone(), page, side))
+            .await
+            .ok()
+            .flatten()
+    };
+    if pages.is_empty() {
+        return read(None).await;
+    }
+    let mut plain = None;
+    for page in pages {
+        match read(Some(page)).await {
+            Some(found) if found.thumbnail.is_some() => return Some(found),
+            found => plain = plain.or(found),
+        }
+    }
+    plain
+}
+
+/// Puts the video of a public post at `path`, from the first of `pages` that
+/// has one the player can show. The player decodes H.264 only, so a video in
+/// another format counts as no answer.
+pub(super) async fn fetch_video(pages: Vec<String>, path: PathBuf) -> Option<PathBuf> {
+    if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+        return Some(path);
+    }
+    tokio::fs::create_dir_all(path.parent()?).await.ok()?;
+    let part = path.with_extension("part");
+    for page in pages {
+        let saved = tokio::time::timeout(VIDEO_TIME, save_video(&page, &part)).await;
+        if matches!(saved, Ok(Some(()))) && tokio::fs::rename(&part, &path).await.is_ok() {
+            return Some(path);
+        }
+        let _ = tokio::fs::remove_file(&part).await;
+    }
+    None
+}
+
+/// The size in pixels the MP4 at `path` says it has.
+pub(super) fn video_size(path: &Path) -> Option<(u32, u32)> {
+    let file = std::fs::File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    let mp4 = mp4::Mp4Reader::read_header(std::io::BufReader::new(file), length).ok()?;
+    mp4.tracks()
+        .values()
+        .find(|track| track.track_type().ok() == Some(mp4::TrackType::Video))
+        .map(|track| (u32::from(track.width()), u32::from(track.height())))
+}
+
+async fn save_video(page: &str, part: &Path) -> Option<()> {
+    use tokio::io::AsyncWriteExt;
+    let url = reqwest::Url::parse(page).ok()?;
+    let client = client(&url, POST_USER_AGENT)?;
+    let mut response = open(&client, url).await?;
+    if content_type(&response).starts_with("text/html") {
+        let base = response.url().clone();
+        let (bytes, _) = read_body(response, MAX_PAGE).await?;
+        let meta = tokio::task::spawn_blocking(move || {
+            parse_page(&String::from_utf8_lossy(&bytes), &base)
+        })
         .await
-        .ok()
-        .flatten()
+        .ok()?;
+        response = open(&client, reqwest::Url::parse(&meta.video?).ok()?).await?;
+    }
+    if !content_type(&response).starts_with("video/") {
+        return None;
+    }
+    let mut file = tokio::fs::File::create(part).await.ok()?;
+    let (mut size, mut plays) = (0, false);
+    let mut tail = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        size += chunk.len();
+        if size > MAX_VIDEO {
+            return None;
+        }
+        // The name of H.264 in an MP4, which two chunks may share.
+        tail.extend_from_slice(&chunk);
+        plays |= tail.windows(4).any(|word| word == b"avc1");
+        tail.drain(..tail.len().saturating_sub(3));
+        file.write_all(&chunk).await.ok()?;
+    }
+    file.flush().await.ok()?;
+    plays.then_some(())
+}
+
+/// The answer to a request for `url`, unless it is local or an error.
+async fn open(client: &reqwest::Client, url: reqwest::Url) -> Option<reqwest::Response> {
+    // A literal address skips the resolver, so check it here.
+    if !literal_host_allowed(&url) {
+        return None;
+    }
+    let response = client.get(url).send().await.ok()?;
+    response.status().is_success().then_some(response)
+}
+
+fn content_type(response: &reqwest::Response) -> String {
+    response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .trim_start()
+        .to_ascii_lowercase()
+}
+
+/// The large picture that came with a link, on WhatsApp's servers.
+pub(super) struct LinkPicture(pub Box<wa::message::ExtendedTextMessage>);
+
+impl LinkPicture {
+    /// `None` without everything needed to fetch it.
+    pub(super) fn of(message: &wa::Message) -> Option<Self> {
+        let text = message.base_message().extended_text_message.as_option()?;
+        (text.thumbnail_direct_path.is_some()
+            && text.media_key.is_some()
+            && text.thumbnail_enc_sha256.is_some())
+        .then(|| Self(Box::new(text.clone())))
+    }
+
+    /// The picture read from the file at `path`, with what the message says
+    /// about its link.
+    pub(super) fn card(&self, path: &Path) -> Option<crate::model::LinkCard> {
+        use wa::message::extended_text_message::PreviewType;
+        let picture = thumbnail(&std::fs::read(path).ok()?, POST_SIDE)?;
+        let size = image::ImageReader::new(std::io::Cursor::new(&picture))
+            .with_guessed_format()
+            .ok()?
+            .into_dimensions()
+            .ok()?;
+        let seconds = self
+            .0
+            .link_preview_metadata
+            .as_option()
+            .and_then(|link| link.link_media_duration)
+            .filter(|&seconds| seconds > 0);
+        Some(crate::model::LinkCard {
+            picture,
+            size,
+            video: seconds.is_some() || self.0.preview_type == Some(PreviewType::VIDEO),
+            seconds,
+        })
+    }
+}
+
+impl Downloadable for LinkPicture {
+    fn direct_path(&self) -> Option<&str> {
+        self.0.thumbnail_direct_path.as_deref()
+    }
+
+    fn media_key(&self) -> Option<&[u8]> {
+        self.0.media_key.as_deref()
+    }
+
+    fn file_enc_sha256(&self) -> Option<&[u8]> {
+        self.0.thumbnail_enc_sha256.as_deref()
+    }
+
+    fn file_sha256(&self) -> Option<&[u8]> {
+        self.0.thumbnail_sha256.as_deref()
+    }
+
+    fn file_length(&self) -> Option<u64> {
+        None
+    }
+
+    fn app_info(&self) -> MediaType {
+        MediaType::LinkThumbnail
+    }
 }
 
 async fn fetch_inner(url: String, page: Option<String>, side: u32) -> Option<ComposedPreview> {
@@ -490,22 +679,9 @@ async fn fetch_inner(url: String, page: Option<String>, side: u32) -> Option<Com
         USER_AGENT
     };
     let parsed = reqwest::Url::parse(page.as_deref().unwrap_or(&requested)).ok()?;
-    if !literal_host_allowed(&parsed) {
-        return None;
-    }
     let client = client(&parsed, agent)?;
-
-    let response = client.get(parsed).send().await.ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    let kind = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .trim_start()
-        .to_ascii_lowercase();
+    let response = open(&client, parsed).await?;
+    let kind = content_type(&response);
     // Some answer with the post's picture itself.
     if page.is_some() && kind.starts_with("image/") {
         return Some(ComposedPreview {
@@ -546,16 +722,7 @@ async fn fetch_inner(url: String, page: Option<String>, side: u32) -> Option<Com
 }
 
 async fn fetch_image(client: &reqwest::Client, url: &str, side: u32) -> Option<Vec<u8>> {
-    let url = reqwest::Url::parse(url).ok()?;
-    // A literal address skips the resolver, so check it here.
-    if !literal_host_allowed(&url) {
-        return None;
-    }
-    let response = client.get(url).send().await.ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    read_image(response, side).await
+    read_image(open(client, reqwest::Url::parse(url).ok()?).await?, side).await
 }
 
 async fn read_image(response: reqwest::Response, side: u32) -> Option<Vec<u8>> {
@@ -865,12 +1032,107 @@ mod tests {
         for url in ["http://127.0.0.1:9/", "http://printer.local/"] {
             let result = tokio::time::timeout(
                 std::time::Duration::from_millis(100),
-                fetch(url.into(), None, THUMB_SIDE),
+                fetch(url.into(), Vec::new(), THUMB_SIDE),
             )
             .await
             .expect("refused before any connection");
             assert!(result.is_none(), "{url}");
         }
+    }
+
+    /// Reads famous public posts through the default list.
+    /// `cargo test famous_posts_are_read -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "asks the real sites"]
+    async fn famous_posts_are_read_from_the_real_sites() {
+        for link in [
+            "https://www.instagram.com/reel/Chunk8-jurw/",
+            "https://www.instagram.com/p/aye83DjauH/",
+            "https://www.instagram.com/p/BsOGulcndj-/",
+            "https://x.com/jack/status/20",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        ] {
+            let pages = crate::posts::pages_for(crate::posts::SITES, link);
+            assert!(!pages.is_empty(), "{link}");
+            match fetch(link.to_owned(), pages, POST_SIDE).await {
+                Some(post) => println!(
+                    "{link}: title {}, text {}, picture {:?} bytes",
+                    post.preview.title.is_some(),
+                    post.preview.description.is_some(),
+                    post.thumbnail.map(|picture| picture.len())
+                ),
+                None => println!("{link}: nothing"),
+            }
+        }
+    }
+
+    /// Fetches each public video from every site listed for it, alone.
+    #[tokio::test]
+    #[ignore = "asks the real sites"]
+    async fn famous_videos_are_fetched_from_the_real_sites() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut asked = tokio::task::JoinSet::new();
+        for link in [
+            "https://www.instagram.com/reel/Chunk8-jurw/",
+            "https://www.instagram.com/p/aye83DjauH/",
+            "https://www.instagram.com/reel/CDUMkliABpa/",
+            "https://www.tiktok.com/@scout2015/video/6718335390845095173",
+            "https://x.com/freethenipple/status/643211948184596480",
+            "https://www.reddit.com/r/videos/comments/6rrwyj/that_small_heart_attack/",
+            "https://www.pixiv.net/en/artworks/44298467",
+        ] {
+            let mut lists: Vec<Vec<String>> = crate::posts::pages_for(crate::posts::SITES, link)
+                .into_iter()
+                .map(|page| vec![page])
+                .collect();
+            lists.push(lists.concat());
+            for (index, pages) in lists.into_iter().enumerate() {
+                let path = dir.path().join(format!("{}-{index}.mp4", asked.len()));
+                asked.spawn(async move {
+                    let named = if pages.len() == 1 {
+                        pages[0].clone()
+                    } else {
+                        format!("ALL {link}")
+                    };
+                    let started = std::time::Instant::now();
+                    let saved = fetch_video(pages, path).await;
+                    let size = saved.and_then(|path| Some(std::fs::metadata(path).ok()?.len()));
+                    format!("{named}: {size:?} in {:.1?}", started.elapsed())
+                });
+            }
+        }
+        let mut lines = asked.join_all().await;
+        lines.sort();
+        println!("{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn a_page_names_its_video() {
+        let base = reqwest::Url::parse("https://helper.example/reel/1/").unwrap();
+        let page = r#"<head><meta property="og:video" content="/videos/1.mp4">
+            <meta name="twitter:player:stream" content="https://other.example/2.mp4"></head>"#;
+        assert_eq!(
+            parse_page(page, &base).video.as_deref(),
+            Some("https://helper.example/videos/1.mp4")
+        );
+        assert_eq!(parse_page("<head></head>", &base).video, None);
+    }
+
+    #[test]
+    fn a_link_picture_needs_its_keys() {
+        let mut text = wa::message::ExtendedTextMessage::default();
+        text.thumbnail_direct_path = Some("/v/t62".into());
+        text.media_key = Some(vec![1; 32]);
+        let of = |text: &wa::message::ExtendedTextMessage| {
+            let mut message = wa::Message::default();
+            message.extended_text_message = Some(text.clone()).into();
+            LinkPicture::of(&message)
+        };
+        assert!(of(&text).is_none());
+        text.thumbnail_enc_sha256 = Some(vec![2; 32]);
+        let picture = of(&text).expect("everything to fetch it");
+        assert_eq!(picture.direct_path(), Some("/v/t62"));
+        assert_eq!(picture.app_info(), MediaType::LinkThumbnail);
     }
 
     #[tokio::test]

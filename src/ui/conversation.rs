@@ -3149,6 +3149,10 @@ struct View<'a> {
     /// The sites public posts are read from and the posts asked for, while
     /// they may be shown.
     posts: Option<(&'a str, &'a HashMap<String, crate::model::Post>)>,
+    /// The large pictures of links and the videos of posts in this chat, by
+    /// message.
+    link_cards: Option<&'a HashMap<String, Option<crate::model::LinkCard>>>,
+    post_videos: Option<&'a HashMap<String, crate::model::PostVideo>>,
     /// The size of the HD copy this chat's photos and videos have, by message.
     hd_copies: Option<&'a HashMap<String, u64>>,
     /// How far this chat's downloading attachments have got, by message.
@@ -3782,6 +3786,8 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32, entering:
             .settings
             .post_previews
             .then_some((app.settings.post_sites.as_str(), &app.posts)),
+        link_cards: app.link_cards.get(&chat.id),
+        post_videos: app.post_videos.get(&chat.id),
         hd_copies: app.hd_copies.get(&chat.id),
         download_progress: app.download_progress.get(&chat.id),
     };
@@ -7110,6 +7116,9 @@ fn settled_width(ui: &egui::Ui, view: &View<'_>, message: &Message, cap: f32) ->
     {
         return Some(media.max(STICKER_SIDE).min(cap));
     }
+    if let Some(size) = post_picture_size(view, message) {
+        return Some(post_picture_area(size, cap).x);
+    }
     if matches!(
         message.content,
         Content::Location { .. } | Content::LiveLocation { .. }
@@ -8519,6 +8528,8 @@ pub(crate) fn list_menu(
             .settings
             .post_previews
             .then_some((app.settings.post_sites.as_str(), &app.posts)),
+        link_cards: app.link_cards.get(&chat.id),
+        post_videos: app.post_videos.get(&chat.id),
         hd_copies: app.hd_copies.get(&chat.id),
         download_progress: app.download_progress.get(&chat.id),
         selecting: false,
@@ -9684,6 +9695,50 @@ fn content(
             )
         }
         Content::Text { text, preview } => {
+            if let Some(preview) = preview
+                && let Some(card) = link_card(view, message)
+            {
+                post_card(
+                    ui,
+                    view,
+                    message,
+                    &PostCard {
+                        kind: "preview",
+                        link: &preview.url,
+                        preview,
+                        lines: 2,
+                        picture: Some((&card.picture, card.size)),
+                        video: card.video || crate::posts::names_a_video(&preview.url),
+                        seconds: card.seconds,
+                    },
+                    width,
+                    actions,
+                );
+                return rich_body(
+                    ui,
+                    view,
+                    message,
+                    text,
+                    width,
+                    Some(reserve),
+                    Some(width),
+                    actions,
+                );
+            }
+            // The large picture that came with the link, once it is seen.
+            if preview
+                .as_ref()
+                .is_some_and(|preview| crate::posts::site_name(&preview.url).is_some())
+                && view
+                    .link_cards
+                    .is_none_or(|cards| !cards.contains_key(&message.id))
+                && ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, vec2(width, 80.0)))
+            {
+                actions.push(Action::FetchLinkCard {
+                    chat: view.chat.id.clone(),
+                    message: message.id.clone(),
+                });
+            }
             let post = post_link(view, text);
             let shown = post.as_ref().is_some_and(|(link, state)| {
                 public_post(ui, view, message, link, *state, width, actions)
@@ -11499,7 +11554,9 @@ pub(super) fn page_count(locale: crate::i18n::Locale, pages: Option<u32>) -> Opt
 fn post_link<'a>(view: &View<'a>, text: &str) -> Option<(String, Option<&'a crate::model::Post>)> {
     let (sites, posts) = view.posts?;
     let link = crate::safety::first_link(text)?;
-    crate::posts::page_for(sites, &link)?;
+    if crate::posts::pages_for(sites, &link).is_empty() {
+        return None;
+    }
     let state = posts.get(&link);
     Some((link, state))
 }
@@ -11545,69 +11602,300 @@ fn public_post(
         }
         return false;
     };
-    let preview = &post.preview;
+    post_card(
+        ui,
+        view,
+        message,
+        &PostCard {
+            kind: "post",
+            link,
+            preview: &post.preview,
+            lines: 12,
+            picture: post.thumbnail.as_deref().zip(*size),
+            video: crate::posts::names_a_video(link),
+            seconds: None,
+        },
+        width,
+        actions,
+    );
+    true
+}
+
+/// The large picture that came with a message's link, once it is here.
+fn link_card<'a>(view: &View<'a>, message: &Message) -> Option<&'a crate::model::LinkCard> {
+    view.link_cards?.get(&message.id)?.as_ref()
+}
+
+/// The size in pixels of the picture or video a large card shows in this
+/// message, if it has one: the video's own once it is known.
+fn post_picture_size(view: &View<'_>, message: &Message) -> Option<(u32, u32)> {
+    let Content::Text { text, preview } = &message.content else {
+        return None;
+    };
+    let picture = match preview.as_ref().and(link_card(view, message)) {
+        Some(card) => card.size,
+        None => match post_link(view, text)?.1? {
+            crate::model::Post::Ready(_, size) => (*size)?,
+            _ => return None,
+        },
+    };
+    match view.post_videos.and_then(|videos| videos.get(&message.id)) {
+        Some(crate::model::PostVideo::Ready(_, Some(video))) => Some(*video),
+        _ => Some(picture),
+    }
+}
+
+/// The narrowest large card: its title and button still read well.
+const POST_CARD_MIN: f32 = 240.0;
+
+/// The room a large card's picture takes: its own shape, as wide as a photo
+/// at most and no taller, and never narrower than the text under it needs.
+fn post_picture_area((wide, high): (u32, u32), cap: f32) -> Vec2 {
+    let (wide, high) = (wide.max(1) as f32, high.max(1) as f32);
+    let most = PICTURE_WIDTH.min(cap);
+    let width = (PICTURE_HEIGHT * wide / high).clamp(POST_CARD_MIN.min(most), most);
+    vec2(width, (width * high / wide).min(PICTURE_HEIGHT))
+}
+
+/// What a large card shows.
+struct PostCard<'a> {
+    /// The name its rectangle is kept under.
+    kind: &'static str,
+    /// Where it leads, as it was sent.
+    link: &'a str,
+    preview: &'a LinkPreview,
+    /// The most lines of the description.
+    lines: usize,
+    /// JPEG, and its size in pixels.
+    picture: Option<(&'a [u8], (u32, u32))>,
+    video: bool,
+    seconds: Option<u32>,
+}
+
+/// A post in the message linking to it: its picture in its own shape, the
+/// title and text under it, and the way to its site. A video plays in the
+/// picture's place where it can, and opens on its site otherwise.
+fn post_card(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    card: &PostCard<'_>,
+    width: f32,
+    actions: &mut Vec<Action>,
+) {
+    let palette = view.palette;
+    let bubble = bubble_id(&view.chat.id, &message.id);
+    let inner = (width - 16.0).max(0.0);
+    let mut picture = None;
+    let mut open = false;
     let rect = Frame::new()
         .fill(palette.window.gamma_multiply(0.35))
         .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::same(8))
         .show(ui, |ui| {
-            let card = (width - 16.0).max(0.0);
-            ui.allocate_ui_with_layout(vec2(card, 0.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(card);
-                ui.spacing_mut().item_spacing.y = 4.0;
-                if let (Some(bytes), Some((wide, high))) = (&post.thumbnail, size) {
-                    // Across the card, a tall one cut to its middle. A small
-                    // one, such as a profile picture, keeps its size.
-                    let wide = (*wide).max(1) as f32;
-                    let across = if wide * 2.0 < card { wide } else { card };
-                    let full = across * *high as f32 / wide;
-                    let height = full.min(PICTURE_HEIGHT);
-                    let cut = (1.0 - height / full.max(1.0)).max(0.0) / 2.0;
-                    let (rect, _) = ui.allocate_exact_size(vec2(across, height), Sense::hover());
-                    if ui.is_rect_visible(rect) {
-                        let name = format!("{}-post", message.id);
-                        let uri = thumbnail_uri(ui.ctx(), &message.chat, &name, bytes);
-                        egui::Image::new(uri)
-                            .maintain_aspect_ratio(false)
-                            .uv(Rect::from_min_max(pos2(0.0, cut), pos2(1.0, 1.0 - cut)))
-                            .fit_to_exact_size(rect.size())
-                            .corner_radius(4.0)
-                            .paint_at(ui, rect);
+            ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if let Some((bytes, own)) = card.picture {
+                    let size = post_picture_size(view, message).unwrap_or(own);
+                    let area = post_picture_area(size, width);
+                    let area = vec2(width, area.y * width / area.x.max(1.0))
+                        .min(vec2(width, PICTURE_HEIGHT));
+                    let (rect, response) = ui.allocate_exact_size(area, Sense::click());
+                    post_picture(ui, view, message, card, bytes, rect, response, actions);
+                    picture = Some(rect);
+                }
+                Frame::new().inner_margin(Margin::same(8)).show(ui, |ui| {
+                    ui.set_width(inner);
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    let mut line = |text: &str, font, color, lines| {
+                        let line = widgets::line(ui, text, font, color, inner, lines);
+                        let (rect, _) = ui.allocate_exact_size(line.size(), Sense::hover());
+                        line.paint(ui, rect.min, color);
+                    };
+                    if let Some(title) = &card.preview.title {
+                        line(title, theme::semibold(13.5), palette.text, 2);
                     }
-                }
-                if let Some(title) = &preview.title {
-                    widgets::rich_text(ui, title, theme::semibold(13.5), palette.text);
-                }
-                if let Some(description) = &preview.description {
-                    let color = palette.text;
-                    let font = theme::regular(13.0);
-                    let line = widgets::line(ui, description, font, color, card, 12);
-                    let (rect, _) = ui.allocate_exact_size(line.size(), Sense::hover());
-                    line.paint(ui, rect.min, color);
-                }
-                let site = reqwest::Url::parse(link)
-                    .ok()
-                    .and_then(|url| url.host_str().map(str::to_owned))
-                    .unwrap_or_default();
-                theme::text(ui, site, theme::regular(12.0), palette.dim);
+                    if let Some(description) = &card.preview.description {
+                        line(description, theme::regular(13.0), palette.text, card.lines);
+                    }
+                    let site = reqwest::Url::parse(card.link)
+                        .ok()
+                        .and_then(|url| url.host_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    let site = site.strip_prefix("www.").unwrap_or(&site);
+                    line(site, theme::regular(12.0), palette.dim, 1);
+                });
             });
         })
         .response
         .rect;
-    ui.ctx().data_mut(|data| data.insert_temp(id, rect));
-    if ui
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(bubble.with(card.kind), rect);
+        if let Some(picture) = picture {
+            data.insert_temp(bubble.with("post-picture"), picture);
+        }
+    });
+    // The picture has its own click; the words under it open the post.
+    let mut words = rect;
+    words.min.y = picture.map_or(rect.top(), |picture| picture.bottom());
+    open |= ui
         .interact(
-            rect,
-            ui.scope_id().with(("post", &message.id)),
+            words,
+            ui.scope_id().with((card.kind, &message.id)),
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
+        .clicked();
+    if let Some(name) = crate::posts::site_name(card.link) {
+        ui.add_space(4.0);
+        let label = crate::i18n::gettext(view.locale, "View on {}").replace("{}", name);
+        open |= ui
+            .allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Center), |ui| {
+                ui.set_width(width);
+                theme::soft_button(ui, &palette, None, &label, false)
+            })
+            .inner
+            .clicked();
+    }
+    if open {
+        actions.push(Action::OpenUrl(card.link.to_owned()));
+    }
+    if ui.input(|input| input.pointer.secondary_clicked())
+        && let Some(pos) = ui.input(|input| input.pointer.interact_pos())
+        && ui.clip_rect().contains(pos)
+        && rect.contains(pos)
+        && let Some(url) = copyable_link(card.link)
     {
-        actions.push(Action::OpenUrl(link.to_owned()));
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(right_clicked_link_id(), url.to_owned());
+        });
     }
     ui.add_space(4.0);
-    true
+}
+
+/// The picture of a large card in `rect`, or its video while that plays.
+#[allow(clippy::too_many_arguments)]
+fn post_picture(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    card: &PostCard<'_>,
+    bytes: &[u8],
+    rect: Rect,
+    response: egui::Response,
+    actions: &mut Vec<Action>,
+) {
+    use crate::model::PostVideo;
+    use crate::video::State;
+    // Rounded where the card is.
+    let radius = CornerRadius {
+        nw: 6,
+        ne: 6,
+        sw: 0,
+        se: 0,
+    };
+    let video = view
+        .post_videos
+        .and_then(|videos| videos.get(&message.id))
+        .filter(|_| card.video);
+    let path = match video {
+        Some(PostVideo::Ready(path, _)) => Some(path),
+        _ => None,
+    };
+    let status = path.and_then(|_| view.video.status(&message.id));
+    if ui.is_rect_visible(rect) {
+        if status.is_some() {
+            view.video.saw(&message.id);
+        }
+        if let Some(frame) = status.as_ref().and_then(|status| status.frame.as_ref()) {
+            ui.painter().rect_filled(rect, radius, Color32::BLACK);
+            paint_texture(
+                ui,
+                fit_within(frame.resolution_vec2(), rect),
+                frame.id(),
+                Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
+                6.0,
+            );
+        } else {
+            let name = format!("{}-{}-large", message.id, card.kind);
+            let uri = thumbnail_uri(ui.ctx(), &message.chat, &name, bytes);
+            paint_cover(ui, uri, rect, radius);
+        }
+        let state = status.as_ref().map(|status| status.state);
+        if card.video && state != Some(State::Playing) {
+            let disc = Rect::from_center_size(rect.center(), Vec2::splat(48.0));
+            ui.painter()
+                .circle_filled(disc.center(), 24.0, Color32::from_black_alpha(140));
+            if state == Some(State::Loading) || video == Some(&PostVideo::Loading) {
+                theme::paint_spinner(ui, disc, 24.0, Color32::WHITE);
+            } else {
+                theme::paint_icon(ui, Icon::Play, disc, 22.0, Color32::WHITE);
+            }
+        }
+        match (&status, path) {
+            (Some(status), Some(path)) => {
+                if status.state == State::Paused
+                    || (status.state == State::Playing && ui.rect_contains_pointer(rect))
+                {
+                    video_controls(
+                        ui,
+                        &VideoControls {
+                            player: view.video,
+                            locale: view.locale,
+                            accent: view.palette.accent,
+                            expanded: false,
+                            // The full-window viewer shows sent media only.
+                            window: false,
+                        },
+                        &message.id,
+                        path,
+                        rect,
+                        status,
+                        actions,
+                    );
+                }
+            }
+            _ => {
+                if let Some(seconds) = card.seconds {
+                    let galley = ui.painter().layout_no_wrap(
+                        crate::util::duration(seconds),
+                        theme::medium(11.5),
+                        Color32::WHITE,
+                    );
+                    let chip = Rect::from_min_size(
+                        pos2(rect.left() + 8.0, rect.bottom() - galley.size().y - 14.0),
+                        galley.size() + vec2(12.0, 6.0),
+                    );
+                    ui.painter().rect_filled(
+                        chip,
+                        chip.height() / 2.0,
+                        Color32::from_black_alpha(140),
+                    );
+                    ui.painter()
+                        .galley(chip.min + vec2(6.0, 3.0), galley, Color32::WHITE);
+                }
+            }
+        }
+    }
+    if !response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
+        return;
+    }
+    let here = card.video
+        && view.posts.is_some()
+        && crate::posts::plays_here(card.link)
+        && video != Some(&PostVideo::Failed);
+    actions.push(if here {
+        Action::PlayPost {
+            chat: view.chat.id.clone(),
+            message: message.id.clone(),
+            link: card.link.to_owned(),
+        }
+    } else {
+        Action::OpenUrl(card.link.to_owned())
+    });
 }
 
 /// Link preview with image, title, and description.
@@ -15793,6 +16081,8 @@ END:VCARD"
             deleted_mark: app.settings.deleted_mark,
             deleted_text: &app.settings.deleted_text,
             posts: None,
+            link_cards: None,
+            post_videos: None,
             auto_download: app.settings.auto_download,
             connected: false,
             poll_voting: &app.poll_voting,

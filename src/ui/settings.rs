@@ -2585,7 +2585,7 @@ fn post_sites(ui: &mut egui::Ui, app: &mut App) {
         ui,
         &crate::i18n::gettext(
             app.locale,
-            "One per line: the site, =, and the site that reads its posts. Change one that stops working.",
+            "One per line: the site, =, and the sites that read its posts, with commas between. Each is asked only when those before it fail.",
         ),
         theme::regular(12.5),
         palette.secondary,

@@ -84,13 +84,20 @@ opens the full emoji picker. Hover over a reaction to see who added it; in
 released builds, clicking it adds that reaction or removes your own. When
 someone reacts to one of your messages, the chat moves to the top of the list.
 
+A link to a post on X, Instagram, TikTok, Reddit, Bluesky, Pixiv or YouTube that
+came with a large picture shows it as a card in the picture's own shape. The
+picture comes from WhatsApp, not from the site.
+
 With **Settings > Chats > Show public posts** on, a link to a post on X, Instagram,
 TikTok, Reddit, Bluesky, Pixiv or YouTube has a **Show post** button that shows
 its picture and text in the message; clicking the post opens the link as it was
-sent. Links you write to those sites get the same preview. A helper site reads
-the post for ZapFast, so it learns which post you look at and your internet
-address. The list of helper sites under the switch can be edited. Private posts
-do not load, and videos show their picture only.
+sent. Links you write to those sites get the same preview. Clicking a video's
+picture plays it in the chat, except on YouTube, which opens in your browser.
+The site itself is asked first where it describes its posts, then helper sites
+one after the other until one answers. Each site asked learns which post you
+look at and your internet address. The list under the switch can be edited: put
+commas between the sites to ask. Private posts
+do not load, and a video no site hands over opens on its own site.
 
 A sticker or round video message sent as a reply shares one bubble with its
 quote, as in WhatsApp. On its own it has no bubble.

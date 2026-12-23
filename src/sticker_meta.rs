@@ -73,6 +73,11 @@ pub fn read(bytes: &[u8]) -> Option<StickerInfo> {
         .into_iter()
         .find(|chunk| &chunk.id == b"EXIF")?
         .data;
+    sticker_info(exif)
+}
+
+/// The sticker JSON in an EXIF chunk.
+fn sticker_info(exif: &[u8]) -> Option<StickerInfo> {
     tiff_entry(exif, STICKER_TAG)
         .and_then(json_object)
         // Some tools write the JSON without a TIFF wrapper, or point at it
@@ -87,10 +92,41 @@ fn json_object(bytes: &[u8]) -> Option<StickerInfo> {
     serde_json::from_slice(bytes.get(start..=end)?).ok()
 }
 
+/// The most of an EXIF chunk read from a file: the JSON is a few hundred bytes.
+const MAX_EXIF: u32 = 1024 * 1024;
+
+/// The emojis of the sticker file at `path`, reading its metadata and not its
+/// picture: with thousands of stickers the pictures are gigabytes.
+pub fn emojis_in(path: &std::path::Path) -> std::io::Result<Vec<String>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let mut head = [0; 12];
+    file.read_exact(&mut head)?;
+    if &head[0..4] != b"RIFF" || &head[8..12] != b"WEBP" {
+        return Ok(Vec::new());
+    }
+    let mut chunk = [0; 8];
+    while file.read_exact(&mut chunk).is_ok() {
+        let size = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        if &chunk[0..4] == b"EXIF" {
+            let mut exif = Vec::new();
+            file.take(size.min(MAX_EXIF).into())
+                .read_to_end(&mut exif)?;
+            return Ok(tidy(sticker_info(&exif)));
+        }
+        // Chunks are padded to an even size.
+        file.seek(SeekFrom::Current(i64::from(size) + i64::from(size & 1)))?;
+    }
+    Ok(Vec::new())
+}
+
 /// The emojis a sticker file is associated with.
 pub fn emojis(bytes: &[u8]) -> Vec<String> {
-    read(bytes)
-        .map(|info| info.emojis)
+    tidy(read(bytes))
+}
+
+fn tidy(info: Option<StickerInfo>) -> Vec<String> {
+    info.map(|info| info.emojis)
         .unwrap_or_default()
         .into_iter()
         .map(|emoji| emoji.trim().to_owned())
@@ -261,6 +297,48 @@ mod tests {
             publisher: String::new(),
             emojis: vec!["🦆".into(), "😂".into()],
         }
+    }
+
+    #[test]
+    fn emojis_are_read_from_a_file_without_its_picture() {
+        let folder = tempfile::tempdir().expect("temp");
+        let path = folder.path().join("a.webp");
+        let read_as = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).expect("written");
+            emojis_in(&path).unwrap_or_default()
+        };
+        for (width, height) in [(7, 5), (8, 8), (64, 33)] {
+            let plain = lossless(width, height, 128);
+            assert!(read_as(&plain).is_empty());
+            let tagged = write(&plain, &info()).expect("writes");
+            assert_eq!(read_as(&tagged), emojis(&tagged));
+            assert_eq!(read_as(&tagged), info().emojis);
+        }
+        assert!(read_as(b"not a sticker").is_empty());
+        assert!(read_as(b"").is_empty());
+    }
+
+    /// `ZAPFAST_PACKS=<folder of packs>` checks every sticker in it and says
+    /// how long reading them takes.
+    #[test]
+    #[ignore = "reads packs of your own"]
+    fn real_packs_read_the_same_without_their_pictures() {
+        let folder = std::env::var_os("ZAPFAST_PACKS").expect("a folder");
+        let files: Vec<_> = std::fs::read_dir(folder)
+            .expect("lists")
+            .flatten()
+            .filter_map(|pack| std::fs::read_dir(pack.path()).ok())
+            .flat_map(|pack| pack.flatten().map(|file| file.path()))
+            .collect();
+        let start = std::time::Instant::now();
+        let quick: Vec<_> = files.iter().map(|file| emojis_in(file).unwrap()).collect();
+        let took = start.elapsed();
+        let start = std::time::Instant::now();
+        for (file, quick) in files.iter().zip(&quick) {
+            assert_eq!(&emojis(&std::fs::read(file).unwrap()), quick, "{file:?}");
+        }
+        let whole = start.elapsed();
+        println!("{} stickers: {took:?}, whole files {whole:?}", files.len());
     }
 
     #[test]

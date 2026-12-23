@@ -228,14 +228,27 @@ pub enum Command {
     /// [`Event::LinkPreview`]. A newer request replaces an unfinished one.
     FetchLinkPreview {
         url: String,
-        /// The page to read in place of `url`, for a public post.
-        page: Option<String>,
+        /// The pages to read in place of `url`, for a public post.
+        pages: Vec<String>,
     },
-    /// Reads the public post at `url` from `page`, as the reader asked;
-    /// answered by [`Event::Post`].
+    /// Reads the public post at `url` from the first of `pages` that answers,
+    /// as the reader asked; answered by [`Event::Post`].
     FetchPost {
         url: String,
-        page: String,
+        pages: Vec<String>,
+    },
+    /// Fetches the video of the post a message links to, from the first of
+    /// `pages` that has it; answered by [`Event::PostVideo`].
+    FetchPostVideo {
+        chat: ChatId,
+        message: String,
+        pages: Vec<String>,
+    },
+    /// Fetches the large picture sent along with a link, from WhatsApp;
+    /// answered by [`Event::LinkCard`] when there is one.
+    FetchLinkCard {
+        chat: ChatId,
+        message: String,
     },
     SendLocation {
         chat: ChatId,
@@ -954,6 +967,8 @@ pub enum Command {
     EditSticker {
         path: PathBuf,
     },
+    /// Internal: the emojis of sticker files that are new or have changed.
+    StickerEmojisRead(Vec<(PathBuf, worker::EmojiStamp)>),
     /// Internal: the chosen picture, its size, and whether it has see-through
     /// pixels; or an empty error when the choice was cancelled.
     StickerPicturePicked {
@@ -1424,6 +1439,20 @@ pub enum Event {
     Post {
         url: String,
         post: Option<crate::model::ComposedPreview>,
+    },
+    /// The video of the post a message links to, on this computer, or `None`
+    /// when no site had it.
+    PostVideo {
+        chat: ChatId,
+        message: String,
+        /// With its size in pixels.
+        video: Option<(PathBuf, Option<(u32, u32)>)>,
+    },
+    /// The large picture sent along with a message's link.
+    LinkCard {
+        chat: ChatId,
+        message: String,
+        card: crate::model::LinkCard,
     },
     InteractiveReplyState {
         chat: ChatId,

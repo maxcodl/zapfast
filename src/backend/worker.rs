@@ -1207,7 +1207,7 @@ async fn private_receipt_allowed(
 }
 
 /// A sticker file's size and modification time, with the emojis read from it.
-type EmojiStamp = ((u64, Option<std::time::SystemTime>), Vec<String>);
+pub type EmojiStamp = ((u64, Option<std::time::SystemTime>), Vec<String>);
 
 /// Downloadable recent sticker from the phone.
 struct PhoneSticker(wa::StickerMetadata);
@@ -1579,6 +1579,8 @@ pub async fn run(
         sticker_downloads: HashSet::new(),
         recent_hashes: HashMap::new(),
         emoji_cache: HashMap::new(),
+        emojis_reading: false,
+        emojis_wanted: false,
         favorite_fetches: HashSet::new(),
         archived_stickers: None,
         sticker_pace: Default::default(),
@@ -2257,6 +2259,10 @@ struct Worker {
     recent_hashes: HashMap<PathBuf, String>,
     /// Sticker emojis by file, with the size and time they were read at.
     emoji_cache: HashMap<PathBuf, EmojiStamp>,
+    /// Sticker files are being read for their emojis, and the lists went out
+    /// again meanwhile, perhaps with others.
+    emojis_reading: bool,
+    emojis_wanted: bool,
     /// Favorite stickers being fetched from the phone's list, by hash.
     favorite_fetches: HashSet<String>,
     /// The archive's stickers by hash, read once for a batch of favorites.
@@ -8570,8 +8576,14 @@ impl Worker {
                 mentions,
                 preview,
             } => self.send_text(chat, text, quoting, mentions, preview),
-            Command::FetchLinkPreview { url, page } => self.fetch_link_preview(url, page),
-            Command::FetchPost { url, page } => self.fetch_post(url, page),
+            Command::FetchLinkPreview { url, pages } => self.fetch_link_preview(url, pages),
+            Command::FetchPost { url, pages } => self.fetch_post(url, pages),
+            Command::FetchPostVideo {
+                chat,
+                message,
+                pages,
+            } => self.fetch_post_video(chat, message, pages),
+            Command::FetchLinkCard { chat, message } => self.fetch_link_card(chat, message),
             Command::SendLocation {
                 chat,
                 latitude,
@@ -9437,6 +9449,14 @@ impl Worker {
                     };
                     let _ = commands.send(Command::StickerPicturePicked { result });
                 });
+            }
+            Command::StickerEmojisRead(read) => {
+                self.emojis_reading = false;
+                let again = std::mem::take(&mut self.emojis_wanted);
+                if again || !read.is_empty() {
+                    self.emoji_cache.extend(read);
+                    self.emit_stickers();
+                }
             }
             Command::EditSticker { path } => {
                 let commands = self.commands.clone();
@@ -11324,17 +11344,83 @@ impl Worker {
     /// running. Nothing is fetched while the phone has previews disabled.
     /// The reader clicked for this post, so it is read whatever the phone
     /// says about previews made on their own.
-    fn fetch_post(&mut self, url: String, page: String) {
+    fn fetch_post(&mut self, url: String, pages: Vec<String>) {
         let events = self.events.clone();
         let waker = self.waker.clone();
         tokio::spawn(async move {
-            let post = link_preview::fetch(url.clone(), Some(page), link_preview::POST_SIDE).await;
+            let post = link_preview::fetch(url.clone(), pages, link_preview::POST_SIDE).await;
             let _ = events.send(Event::Post { url, post });
             waker.wake();
         });
     }
 
-    fn fetch_link_preview(&mut self, url: String, page: Option<String>) {
+    /// The reader pressed play, so the sites listed for the link are asked.
+    fn fetch_post_video(&mut self, chat: ChatId, message: String, pages: Vec<String>) {
+        let events = self.events.clone();
+        let waker = self.waker.clone();
+        let dir = self.dirs.media_cache_dir();
+        let path = media_path(&dir, &chat, &format!("{message}-post"), "video/mp4", None);
+        tokio::spawn(async move {
+            let video = link_preview::fetch_video(pages, path).await.map(|path| {
+                let size = link_preview::video_size(&path);
+                (path, size)
+            });
+            let _ = events.send(Event::PostVideo {
+                chat,
+                message,
+                video,
+            });
+            waker.wake();
+        });
+    }
+
+    /// Fetches the large picture sent with a link, three at a time. One that
+    /// is gone stays away: the small card is still there, and the phone is
+    /// never asked to send it again.
+    fn fetch_link_card(&mut self, chat: ChatId, message: String) {
+        static RUNNING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);
+        let picture = self
+            .archive
+            .raw(&chat, &message)
+            .ok()
+            .flatten()
+            .and_then(|raw| wa::Message::decode_from_slice(&raw).ok())
+            .and_then(|raw| link_preview::LinkPicture::of(&raw));
+        let Some(picture) = picture else {
+            return;
+        };
+        let client = self.client.clone();
+        let events = self.events.clone();
+        let waker = self.waker.clone();
+        let dir = self.dirs.media_cache_dir();
+        let path = media_path(&dir, &chat, &format!("{message}-link"), "image/jpeg", None);
+        tokio::spawn(async move {
+            let _turn = RUNNING.acquire().await;
+            if !path.exists() {
+                let Some(client) = client else {
+                    return;
+                };
+                let limit = link_preview::MAX_IMAGE as u64;
+                let fetched = with_attachment_deadline(attachment_deadline(None), async {
+                    download_attachment(&client, &picture, &dir, &path, limit).await
+                });
+                if fetched.await.is_err() {
+                    return;
+                }
+            }
+            let card = tokio::task::spawn_blocking(move || picture.card(&path)).await;
+            if let Ok(Some(card)) = card {
+                let _ = events.send(Event::LinkCard {
+                    chat,
+                    message,
+                    card,
+                });
+                waker.wake();
+            }
+        });
+    }
+
+    fn fetch_link_preview(&mut self, url: String, pages: Vec<String>) {
         if let Some(previous) = self.preview_fetch.take() {
             previous.abort();
         }
@@ -11345,7 +11431,7 @@ impl Worker {
         let events = self.events.clone();
         let waker = self.waker.clone();
         self.preview_fetch = Some(tokio::spawn(async move {
-            let preview = link_preview::fetch(url.clone(), page, link_preview::THUMB_SIDE).await;
+            let preview = link_preview::fetch(url.clone(), pages, link_preview::THUMB_SIDE).await;
             let _ = events.send(Event::LinkPreview { url, preview });
             waker.wake();
         }));
@@ -21684,7 +21770,7 @@ mod tests {
         worker
             .handle_command(Command::FetchLinkPreview {
                 url: "https://ex.com/a".into(),
-                page: None,
+                pages: Vec::new(),
             })
             .await;
         assert!(matches!(
@@ -23922,6 +24008,8 @@ mod receipt_tests {
             sticker_downloads: HashSet::new(),
             recent_hashes: HashMap::new(),
             emoji_cache: HashMap::new(),
+            emojis_reading: false,
+            emojis_wanted: false,
             favorite_fetches: HashSet::new(),
             archived_stickers: None,
             sticker_pace: Default::default(),

@@ -4698,6 +4698,75 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     });
                 }
             }
+            // Links that came with their large picture: a tall video, a wide
+            // one, and a square photo.
+            "post-cards" => {
+                app.settings.post_previews = true;
+                let chat = app.open_chat.clone().unwrap_or_default();
+                let base = crate::util::now() - 60;
+                let launch = image::load_from_memory(stock::LAUNCH.bytes).ok();
+                let cards = [
+                    (
+                        "card-wide",
+                        "https://youtu.be/demo",
+                        (640, 360),
+                        true,
+                        Some(63),
+                    ),
+                    (
+                        "card-photo",
+                        "https://www.instagram.com/p/demo/",
+                        (480, 480),
+                        false,
+                        None,
+                    ),
+                    (
+                        "card-tall",
+                        "https://www.instagram.com/reel/demo/",
+                        (360, 640),
+                        true,
+                        Some(20),
+                    ),
+                ];
+                let mut rows = Vec::new();
+                for (index, (id, link, size, video, seconds)) in cards.into_iter().enumerate() {
+                    rows.push(message(
+                        &chat,
+                        id,
+                        index == 1,
+                        base + index as i64,
+                        Content::Text {
+                            text: link.to_owned(),
+                            preview: Some(LinkPreview {
+                                url: link.to_owned(),
+                                title: Some(
+                                    "Ada Lovelace: \"Liftoff! The whole beach came\"".into(),
+                                ),
+                                description: None,
+                            }),
+                        },
+                    ));
+                    let mut picture = std::io::Cursor::new(Vec::new());
+                    if let Some(launch) = &launch {
+                        let _ = launch
+                            .resize_to_fill(size.0, size.1, image::imageops::FilterType::Triangle)
+                            .to_rgb8()
+                            .write_to(&mut picture, image::ImageFormat::Jpeg);
+                    }
+                    app.link_cards.entry(chat.clone()).or_default().insert(
+                        id.to_owned(),
+                        Some(crate::model::LinkCard {
+                            picture: picture.into_inner(),
+                            size,
+                            video,
+                            seconds,
+                        }),
+                    );
+                }
+                if let Some(conversation) = app.conversations.get_mut(&chat) {
+                    conversation.messages = rows;
+                }
+            }
             // A shown post above one not asked for yet.
             "posts" => {
                 app.settings.post_previews = true;
@@ -30783,6 +30852,136 @@ mod bubble_detail_tests {
         }
     }
 
+    /// A link's large card takes the shape of its video, which is fetched and
+    /// played in the chat on a click, and opens on its site where it cannot.
+    #[test]
+    fn a_link_card_takes_its_videos_shape_and_plays_it() {
+        use crate::backend::{Command, Event};
+        use crate::model::PostVideo;
+        let mut app = app();
+        apply_flags(&mut app, Some("post-cards"));
+        app.backend.record_demo_commands();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let chat = app.open_chat.clone().unwrap();
+        let place = |id: &str| crate::ui::conversation::bubble_id(&chat, id).with("post-picture");
+        let size = egui::vec2(1180.0, 1700.0);
+        for _ in 0..6 {
+            frames(&mut app, &ctx, size);
+        }
+        let shape = |id: &str| {
+            rect(&ctx, place(id))
+                .unwrap_or_else(|| panic!("{id}"))
+                .size()
+        };
+        for (id, wide, high) in [
+            ("card-wide", 640.0, 360.0),
+            ("card-photo", 480.0, 480.0),
+            ("card-tall", 360.0, 640.0),
+        ] {
+            let shown = shape(id);
+            assert!(
+                (shown.x / shown.y - wide / high).abs() < 0.02,
+                "{id} keeps its shape: {shown:?}"
+            );
+        }
+        assert!(shape("card-tall").x < shape("card-wide").x);
+
+        let press = |app: &mut App, id: &str| {
+            let pos = rect(&ctx, place(id)).unwrap().left_top() + egui::vec2(30.0, 30.0);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let mut opened = Vec::new();
+            for events in [
+                vec![egui::Event::PointerMoved(pos)],
+                vec![button(true)],
+                vec![button(false)],
+                vec![],
+            ] {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let ctx = ui.ctx().clone();
+                        app.background_frame(&ctx);
+                        app.frame_ui(ui);
+                    },
+                );
+                output.textures_delta.clear();
+                for command in output.platform_output.commands {
+                    if let egui::OutputCommand::OpenUrl(open) = command {
+                        opened.push(open.url);
+                    }
+                }
+            }
+            let asked: Vec<_> = app
+                .backend
+                .take_demo_commands()
+                .into_iter()
+                .filter_map(|command| match command {
+                    Command::FetchPostVideo { message, pages, .. } => Some((message, pages.len())),
+                    _ => None,
+                })
+                .collect();
+            (opened, asked)
+        };
+        let reel = "https://www.instagram.com/reel/demo/".to_owned();
+        assert_eq!(
+            press(&mut app, "card-tall"),
+            (vec![], vec![("card-tall".to_owned(), 6)]),
+            "the video is asked for, with every fallback"
+        );
+        assert_eq!(press(&mut app, "card-tall"), (vec![], vec![]), "once");
+        // YouTube hands out no video.
+        assert_eq!(
+            press(&mut app, "card-wide"),
+            (vec!["https://youtu.be/demo".to_owned()], vec![])
+        );
+        app.apply_backend_event(
+            Event::PostVideo {
+                chat: chat.clone(),
+                message: "card-tall".into(),
+                video: None,
+            },
+            false,
+        );
+        assert_eq!(
+            app.post_videos[&chat]["card-tall"],
+            PostVideo::Failed,
+            "no site had it"
+        );
+        assert_eq!(press(&mut app, "card-tall"), (vec![reel.clone()], vec![]));
+        // A video that came plays, and gives the card its own shape.
+        let clip =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/demo/videos/launch.mp4");
+        app.post_wanted = Some((chat.clone(), "card-tall".into()));
+        app.apply_backend_event(
+            Event::PostVideo {
+                chat: chat.clone(),
+                message: "card-tall".into(),
+                video: Some((clip, Some((500, 500)))),
+            },
+            false,
+        );
+        for _ in 0..4 {
+            frames(&mut app, &ctx, size);
+        }
+        assert_eq!(app.video.message(), Some("card-tall"));
+        let square = rect(&ctx, place("card-tall")).unwrap().size();
+        assert!((square.x - square.y).abs() < 2.0, "{square:?}");
+        // With public posts off no other site is asked.
+        app.post_videos.clear();
+        app.settings.post_previews = false;
+        assert_eq!(press(&mut app, "card-tall"), (vec![reel], vec![]));
+    }
+
     /// A public post loads only when asked for, from its helper site, shows
     /// in the message, and opens the link that was sent.
     #[test]
@@ -30811,7 +31010,9 @@ mod bubble_detail_tests {
                 .take_demo_commands()
                 .into_iter()
                 .filter_map(|command| match command {
-                    crate::backend::Command::FetchPost { url, page } => Some((url, page)),
+                    crate::backend::Command::FetchPost { url, pages } => {
+                        Some((url, pages[0].clone()))
+                    }
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -30866,8 +31067,8 @@ mod bubble_detail_tests {
         frames(&mut app, &ctx, size);
         assert_eq!(
             asked(&mut app),
-            [(link.clone(), "https://kkclip.com/p/demo/".to_owned())],
-            "once, from its helper"
+            [(link.clone(), "https://www.instagram.com/p/demo/".to_owned())],
+            "once, from the site listed for it"
         );
         assert_eq!(app.posts.get(&link), Some(&crate::model::Post::Loading));
         // Turned off, there is neither a post nor a way to ask for one.

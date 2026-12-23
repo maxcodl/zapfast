@@ -19,31 +19,21 @@ curl -fsSL https://raw.githubusercontent.com/maxcodl/zapfast/main/install.sh | s
 
 Windows may say it does not know this app, because it is not signed. Choose **More info**, then **Run anyway**.
 
-## What's new
+## New
 
-- **Pick your app icon.** Ten new ones, from Emerald to Gold, in **Settings > Appearance > App icon**. It changes the window, the taskbar while ZapFast runs, and the tray. Shortcuts keep the original.
-- **Five themes included:** Citron, Espresso, Evergreen, Sagebrush and Verdigris. Dracula, Nord, Catppuccin and the other built-in themes now use all the new colours too. Themes you changed or deleted stay that way.
-- **Replies to a status look like it.** They say "Status", show the picture, and open the status on a click.
-- **Stickers send at once.** They appear the moment you pick them, and sending the same one again needs no new upload for a day.
-- **More stickers at hand.** Up to 300 recent ones. Set how many recent and favourite stickers the picker shows in **Settings > Appearance**.
-- **The picker remembers.** It opens on Stickers, then on whichever tab you used last.
-- **Edit your sticker packs.** Rename a pack with the pencil beside its name, and right-click a sticker to remove it.
-- **More on a sticker.** Click a sticker in a chat to add it to a pack, edit it, make your own, or open its pack.
-- **Real numbers on badges,** up to 999 instead of 99.
-- **ZapFast for Linux.**
-- **Public posts in the chat.** Turn on Settings > Chats > Show public posts, and links to X, Instagram, TikTok, Reddit, Bluesky, Pixiv and YouTube show the post's picture and text. Videos play on the original site. Off by default, because a helper site reads the post for you.
+- **Big cards for links.** A link to Instagram, TikTok, X, YouTube, Reddit, Bluesky or Pixiv that came with a large picture shows it in its own shape: tall for reels, wide for landscape videos.
+- **Play the video in the chat.** With **Settings > Chats > Show public posts** on, click the picture to play it. YouTube still opens in your browser, because it does not give its videos to other apps.
+- **Fallback sources.** If one site cannot show a post, ZapFast tries the next one by itself. You can edit the list in the settings. Each site it asks sees which post you looked at and your internet address, never your chats.
 
 ## Fixed
 
-- **Some voice messages looked like music files.** They now show their wave and the sender's picture, as in WhatsApp. Real music files get a wave too.
-- **Repeated stickers take space once.** ZapFast kept a copy for every message; the first start of this version frees the rest.
-- **Sticker packs keep their emoji tags and author.** Add an older pack again to tag the stickers you already have.
+- **The sticker picker opens without the long wait.** With many packs it could sit on "Loading your stickers…" for a long time after each start. The stickers now show first, and their emoji tags follow in the background, so searching by emoji can miss some for the first minute.
+- **Instagram posts and reels show their picture again** with **Show public posts** on. The site that read them had stopped working.
+- **Installing on NixOS.** Version 1.2 stopped with a time zone error in its own tests. This version gives them the time zone list they need.
 
-## Changed
+## Calls
 
-- **React and Reply** are the only buttons beside a message now. Forward is in the right-click menu.
-- **A single heart** is big and red, as on the phone.
-- **Automatic downloads** pause when WhatsApp's servers ask to slow down.
+- The log now notes how loud the sound sent to the other person is, to find out why they sometimes cannot hear you. It never holds the sound itself.
 
 ## Good to know
 

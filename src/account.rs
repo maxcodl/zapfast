@@ -88,6 +88,13 @@ pub struct Account {
     pub(crate) played_told: HashSet<String>,
     /// The public posts the reader asked to see, by the link in the message.
     pub posts: HashMap<String, crate::model::Post>,
+    /// The videos of posts the reader played, by chat and message.
+    pub post_videos: HashMap<ChatId, HashMap<String, crate::model::PostVideo>>,
+    /// The post to play once its video is here.
+    pub post_wanted: Option<(ChatId, String)>,
+    /// The large pictures of links, by chat and message; `None` while asked
+    /// for, and for one that did not come.
+    pub link_cards: HashMap<ChatId, HashMap<String, Option<crate::model::LinkCard>>>,
     /// The size of the HD copy each photo or video has, by chat and message.
     pub hd_copies: HashMap<ChatId, HashMap<String, u64>>,
     /// How far each downloading attachment has got, by chat and message, as
@@ -304,6 +311,9 @@ impl Account {
             avatar_revalidations: HashMap::new(),
             played_told: HashSet::new(),
             posts: HashMap::new(),
+            post_videos: HashMap::new(),
+            post_wanted: None,
+            link_cards: HashMap::new(),
             hd_copies: HashMap::new(),
             download_progress: HashMap::new(),
             uploads: Vec::new(),
