@@ -4,10 +4,10 @@
 
 <h1 align="center">ZapFast</h1>
 
-<p align="center"><strong>WhatsApp, native and fast.</strong><br>A lightweight WhatsApp app for Linux, macOS, and Windows.</p>
+<p align="center"><strong>WhatsApp, native and fast.</strong><br>A custom Windows build of <a href="https://github.com/crmne/zapfast">ZapFast</a>, with a closer WhatsApp look and more to customise.</p>
 
 <p align="center">
-  <a href="https://zapfast.rocks/download/"><strong>Download</strong></a> ·
+  <a href="https://github.com/maxcodl/zapfast/releases/latest"><strong>Download for Windows</strong></a> ·
   <a href="https://zapfast.rocks/getting-started/">Getting started</a> ·
   <a href="https://zapfast.rocks/using-zapfast/">User guide</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
@@ -15,7 +15,7 @@
 
 <p align="center">
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/Built_with-Rust-00a884" alt="Built with Rust"></a>
-  <a href="https://zapfast.rocks/download/"><img src="https://img.shields.io/badge/Linux_%C2%B7_macOS_%C2%B7_Windows-24292f" alt="Linux, macOS, and Windows"></a>
+  <a href="https://github.com/maxcodl/zapfast/releases/latest"><img src="https://img.shields.io/badge/Windows-10_%C2%B7_11-24292f" alt="Windows 10 and 11"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-00a884" alt="MIT license"></a>
 </p>
 
@@ -33,18 +33,30 @@ Dutch, French, German, Indonesian, Italian, Javanese, Polish, Portuguese
 (Brazil and Portugal), Russian, Spanish, Sundanese, and Turkish.
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-light.png">
-  <img src="docs/screenshot.png" alt="ZapFast showing a conversation with an attachment, voice messages, reactions, a quoted reply, and a link preview">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/images/custom/chat-light.png">
+  <img src="docs/assets/images/custom/chat-dark.png" alt="A conversation with a document, voice messages with the sender's picture, a quoted reply, and a link preview">
 </picture>
 
-<details>
-<summary><strong>Watch ZapFast in action</strong></summary>
+[What this build adds](#what-this-build-adds) · [Features](#your-chats-on-your-desktop) · [Install](#install) · [Link your phone](#link-your-phone) · [Help](#guides-and-help)
 
-https://github.com/user-attachments/assets/2bf86b54-45fc-4add-8de7-c426c3cdad9b
+## What this build adds
 
-</details>
+| | |
+|---|---|
+| ![Photos and videos marked HD with their size](docs/assets/images/custom/hd.png) | ![A chat with its own purple colours](docs/assets/images/custom/chat-colours.png) |
+| **HD photos and videos** are marked before you download them, with their real size. | **Colours for each chat,** with your own wallpaper colour, corner roundness and fonts. |
+| ![The sticker picker with its packs](docs/assets/images/custom/stickers.png) | ![The icon packs to choose from](docs/assets/images/custom/icon-packs.png) |
+| **Sticker search and packs:** find stickers by emoji, word or pack, and add whole packs. | **Icon packs:** thin, bold, rounded or filled icons, or your own SVG files. |
 
-[Features](#your-chats-on-your-desktop) · [Install](#install) · [Link your phone](#link-your-phone) · [Help](#guides-and-help)
+- **WhatsApp's look:** its bubble shape, voice messages, message box and chat list icons.
+- **Downloads by themselves,** with a switch in Settings and a choice for each chat.
+- **All your media in one window,** with documents and links from every chat.
+- **PDF and Office files** open inside the app.
+- **Scheduled messages as reminders:** ZapFast tells you when it is time, and you press Send.
+- **Deleted messages** can stay on your PC, marked the way you choose.
+- **Smooth motion:** messages slide into place, and lists, buttons and pages move gently.
+
+The pictures here show made-up sample chats.
 
 ## Your chats, on your desktop
 
@@ -60,19 +72,20 @@ https://github.com/user-attachments/assets/2bf86b54-45fc-4add-8de7-c426c3cdad9b
 
 ## Install
 
-On Linux and macOS, run:
+Open the [latest release](https://github.com/maxcodl/zapfast/releases/latest)
+and pick one:
 
-```sh
-curl -fsSL https://zapfast.rocks/install | sh
-```
+- **`ZapFast-…-installer.exe`** installs ZapFast, or updates the copy you have.
+  This is the one for almost everyone.
+- **`ZapFast-…-portable.zip`** runs without installing. Unzip it and open
+  `zapfast.exe`.
 
-On Linux it adds Plenty's signed package repository and installs ZapFast,
-so it updates with your system; on a Mac it uses Homebrew. On Windows, run
-the installer from the [Download page](https://zapfast.rocks/download/#windows).
-If none of that fits, the Download page has
-[every other way to install](https://zapfast.rocks/download/#if-the-installer-doesnt-work),
-and [Getting started](https://zapfast.rocks/getting-started/) shows how to
-build from source.
+Quit ZapFast from its tray icon before you update. Your chats, settings and
+linked phone stay as they are. Windows may warn about an unknown app, because
+these builds are not signed: choose **More info**, then **Run anyway**.
+
+For Linux, macOS, or the official Windows app, use the original project's
+[Download page](https://zapfast.rocks/download/).
 
 ## Link your phone
 
@@ -91,7 +104,8 @@ details.
 
 ## Guides and help
 
-The complete guide lives at **[zapfast.rocks](https://zapfast.rocks/)**.
+The original project's guide lives at **[zapfast.rocks](https://zapfast.rocks/)**.
+What this build adds is described in [this copy of the guide](docs/_guide/using-zapfast.md).
 
 | You want to… | Read |
 |---|---|
