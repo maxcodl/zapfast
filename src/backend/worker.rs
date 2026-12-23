@@ -909,17 +909,29 @@ impl Drop for Staged {
     }
 }
 
+/// What the names of one shared file have in common.
+#[cfg(unix)]
+fn file_identity(metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+/// What the names of one shared file have in common: here its size and exact
+/// time, since the standard library does not tell a file's number on Windows.
+#[cfg(not(unix))]
+fn file_identity(metadata: &std::fs::Metadata) -> Option<(u64, std::time::SystemTime)> {
+    Some((metadata.len(), metadata.modified().ok()?))
+}
+
 /// Adds up the files under `dir`, the account's media cache. Downloads still
 /// being written (hidden `.part` files) are left out.
 pub(crate) fn measure_media(dir: &Path) -> io::Result<crate::model::StorageStats> {
     let mut stats = crate::model::StorageStats::default();
     let mut shared = HashSet::new();
     walk_media(dir, &mut |path, metadata| {
-        // Stickers sharing a file (`share_sticker_files`) have its exact time.
+        // Stickers may share a file (`share_sticker_files`).
         let again = path.extension().is_some_and(|kind| kind == "webp")
-            && metadata
-                .modified()
-                .is_ok_and(|time| !shared.insert((metadata.len(), time)));
+            && file_identity(metadata).is_some_and(|file| !shared.insert(file));
         stats.add(path, if again { 0 } else { metadata.len() });
         Ok(())
     })?;
