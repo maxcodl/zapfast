@@ -6434,6 +6434,8 @@ fn same_run(message: &Message, next: &Message) -> bool {
 const MEDIA_EDGE: i8 = 3;
 /// How much further in the words of such a bubble start.
 const MEDIA_TEXT_INSET: i8 = 7;
+/// How far from the bubble's side words start, whatever the edge.
+const WORDS_EDGE: i8 = MEDIA_EDGE + MEDIA_TEXT_INSET;
 
 /// Whether what `message` holds runs to its bubble's edge, but for
 /// [`MEDIA_EDGE`]. Messages keeps its own insets.
@@ -6560,10 +6562,37 @@ fn bubble_frame(
     // the bubble closes under it as evenly as it opens above it.
     let over_picture = album.is_none() && time_over_picture(message);
     let mut tiles: Vec<(Rect, String)> = Vec::new();
+    let post_button = post_button(view, message);
+    let post_edge = post_edge(view, message);
+    // A picture on the bubble's own top edge draws the tail itself.
+    let picture_on_top = post_edge == Some(0)
+        && !(show_sender && view.chat.is_group())
+        && !message.forwarded
+        && post_picture_size(view, message).is_some();
     let filled = fills_bubble(&palette, message)
+        || post_edge.is_some()
         || (album.is_some() && palette.bubbles != theme::BubbleStyle::Messages);
-    let words_inset = if filled { MEDIA_TEXT_INSET } else { 0 };
+    let words_inset = match post_edge {
+        Some(edge) => WORDS_EDGE - edge,
+        None if filled => MEDIA_TEXT_INSET,
+        None => 0,
+    };
     let mut margin = bubble_margin(&palette, message, filled);
+    if let Some(edge) = post_edge {
+        margin = Margin::same(edge);
+        // Words above the picture keep off the bubble's top.
+        if (show_sender && view.chat.is_group()) || message.forwarded {
+            margin.top = 5;
+        }
+        let (corners, side) = if palette.bubbles == theme::BubbleStyle::Soft {
+            (CornerRadius::same(widgets::SOFT_BUBBLE_RADIUS), None)
+        } else {
+            (widgets::bubble_corners(&palette, tail), tail)
+        };
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(bubble_id.with("corners"), (corners, side));
+        });
+    }
     // Large emoji centre themselves on their line, whatever the text font.
     let big_emoji = matches!(&message.content, Content::Text { text, .. }
         if crate::emoji::only_emoji(text).is_some_and(|count| count <= 3));
@@ -6629,7 +6658,9 @@ fn bubble_frame(
         // Cards share the bubble's settled width: at least CARD_WIDTH and
         // no more than the cap. Text spans that width and stays left-aligned.
         // Bubbles without cards use the natural text width.
-        let inset = if filled {
+        let inset = if let Some(edge) = post_edge {
+            2.0 * f32::from(edge)
+        } else if filled {
             2.0 * f32::from(MEDIA_EDGE)
         } else if palette.bubbles == theme::BubbleStyle::Messages
             && !bare_picture(&palette, message)
@@ -6713,7 +6744,7 @@ fn bubble_frame(
         } else {
             let slot = slot.or_else(|| {
                 filled.then(|| {
-                    let inset = f32::from(MEDIA_TEXT_INSET);
+                    let inset = f32::from(words_inset);
                     let width = ui.min_rect().width().max(reserve + 2.0 * inset);
                     let (row, _) =
                         ui.allocate_exact_size(vec2(width, FOOTER_HEIGHT), Sense::hover());
@@ -6736,7 +6767,28 @@ fn bubble_frame(
             card: Some(card), ..
         } = &message.content
         {
-            interactive_buttons(ui, view, message, card, settled.unwrap_or(cap), actions);
+            let edge = vec2(10.0, 5.0);
+            interactive_buttons(
+                ui,
+                view,
+                message,
+                card,
+                settled.unwrap_or(cap),
+                edge,
+                actions,
+            );
+        }
+        if let Some(button) = &post_button {
+            let edge = post_edge.map_or(vec2(10.0, 5.0), |edge| Vec2::splat(f32::from(edge)));
+            interactive_buttons(
+                ui,
+                view,
+                message,
+                button,
+                settled.unwrap_or(cap),
+                edge,
+                actions,
+            );
         }
         if let Some((reserved, galley)) = forwarded {
             let at = pos2(
@@ -6750,13 +6802,20 @@ fn bubble_frame(
         }
     });
     if fill != Color32::TRANSPARENT && ui.is_rect_visible(inner.response.rect) {
+        // A line of the bubble's colour would only frame the picture on it.
+        let mut shape = palette;
+        let mut outline = inner.response.rect;
+        if picture_on_top {
+            shape.shape.edge_lines = false;
+            outline.min.y += theme::RAISED_EDGE;
+        }
         ui.painter().set(
             backdrop,
             widgets::bubble_shape(
-                &palette,
-                inner.response.rect,
+                &shape,
+                outline,
                 fill,
-                tail,
+                tail.filter(|_| !picture_on_top),
                 ui.ctx().pixels_per_point(),
                 // The transcript's viewport: own balloons shade down it.
                 ui.clip_rect().y_range(),
@@ -9698,7 +9757,7 @@ fn content(
             if let Some(preview) = preview
                 && let Some(card) = link_card(view, message)
             {
-                post_card(
+                let site = post_card(
                     ui,
                     view,
                     message,
@@ -9714,16 +9773,7 @@ fn content(
                     width,
                     actions,
                 );
-                return rich_body(
-                    ui,
-                    view,
-                    message,
-                    text,
-                    width,
-                    Some(reserve),
-                    Some(width),
-                    actions,
-                );
+                return post_words(ui, view, message, text, width, reserve, site, actions);
             }
             // The large picture that came with the link, once it is seen.
             if preview
@@ -9740,12 +9790,13 @@ fn content(
                 });
             }
             let post = post_link(view, text);
-            let shown = post.as_ref().is_some_and(|(link, state)| {
+            let shown = post.as_ref().and_then(|(link, state)| {
                 public_post(ui, view, message, link, *state, width, actions)
             });
-            if let Some(preview) = preview
-                && !shown
-            {
+            if let Some(site) = shown {
+                return post_words(ui, view, message, text, width, reserve, site, actions);
+            }
+            if let Some(preview) = preview {
                 preview_card(ui, view, message, preview, width, actions);
             }
             let span =
@@ -10326,7 +10377,13 @@ fn carousel(
                                             );
                                         }
                                         interactive_buttons(
-                                            ui, view, &row, child, card_width, actions,
+                                            ui,
+                                            view,
+                                            &row,
+                                            child,
+                                            card_width,
+                                            vec2(10.0, 5.0),
+                                            actions,
                                         );
                                     });
                                 });
@@ -11106,12 +11163,15 @@ fn interactive_action(
 
 /// Full-width action rows below the message timestamp, matching business cards.
 /// Show only executable actions as active, with the same keyboard path as clicks.
+#[allow(clippy::too_many_arguments)]
 fn interactive_buttons(
     ui: &mut egui::Ui,
     view: &View<'_>,
     message: &Message,
     card: &crate::model::InteractiveCard,
     width: f32,
+    // The room beside and under the bubble's contents, which the rows cover.
+    edge: Vec2,
     actions: &mut Vec<Action>,
 ) {
     use crate::model::InteractiveAction;
@@ -11160,8 +11220,8 @@ fn interactive_buttons(
         // The final row follows the bubble's bottom corners and margin.
         let last = index + 1 == card.buttons.len() && !card.needs_phone;
         let row_rect = Rect::from_min_max(
-            rect.min - vec2(10.0, 0.0),
-            rect.max + vec2(10.0, if last { 5.0 } else { 0.0 }),
+            rect.min - vec2(edge.x, 0.0),
+            rect.max + vec2(edge.x, if last { edge.y } else { 0.0 }),
         );
         let corners = CornerRadius {
             sw: if last { 10 } else { 0 },
@@ -11562,7 +11622,8 @@ fn post_link<'a>(view: &View<'a>, text: &str) -> Option<(String, Option<&'a crat
 }
 
 /// A public post in the message linking to it, or the button asking for it.
-/// Returns whether the post itself is there, in place of the link's card.
+/// Returns where the site is named once the post itself is there, in place of
+/// the link's card.
 fn public_post(
     ui: &mut egui::Ui,
     view: &View<'_>,
@@ -11571,7 +11632,7 @@ fn public_post(
     state: Option<&crate::model::Post>,
     width: f32,
     actions: &mut Vec<Action>,
-) -> bool {
+) -> Option<Rect> {
     use crate::model::Post;
     let palette = view.palette;
     let id = bubble_id(&view.chat.id, &message.id).with("post");
@@ -11600,9 +11661,9 @@ fn public_post(
         if response.clicked() {
             actions.push(Action::ShowPost(link.to_owned()));
         }
-        return false;
+        return None;
     };
-    post_card(
+    Some(post_card(
         ui,
         view,
         message,
@@ -11617,13 +11678,98 @@ fn public_post(
         },
         width,
         actions,
-    );
-    true
+    ))
 }
 
 /// The large picture that came with a message's link, once it is here.
 fn link_card<'a>(view: &View<'a>, message: &Message) -> Option<&'a crate::model::LinkCard> {
     view.link_cards?.get(&message.id)?.as_ref()
+}
+
+/// The edge around a large card, whose picture runs to the bubble's own side
+/// unless a quote sits above it; `None` where the bubble keeps its margins.
+fn post_edge(view: &View<'_>, message: &Message) -> Option<i8> {
+    (view.palette.bubbles != theme::BubbleStyle::Messages && post_button(view, message).is_some())
+        .then_some(if message.quoted.is_some() {
+            MEDIA_EDGE
+        } else {
+            0
+        })
+}
+
+/// How far from a large card's side its words start.
+fn post_inset(view: &View<'_>, message: &Message) -> i8 {
+    post_edge(view, message).map_or(0, |edge| WORDS_EDGE - edge)
+}
+
+/// The message's words under a large card. A message that is only the link
+/// has none to show: the card and its button stand for it, as on the phone.
+#[allow(clippy::too_many_arguments)]
+fn post_words(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    text: &str,
+    width: f32,
+    reserve: f32,
+    site: Rect,
+    actions: &mut Vec<Action>,
+) -> Option<Rect> {
+    let only_link = text.split_whitespace().count() == 1;
+    if !only_link || crate::safety::first_link(text).is_none() {
+        let inset = post_inset(view, message);
+        let wrap = (width - 2.0 * f32::from(inset)).max(0.0);
+        return Frame::new()
+            .inner_margin(Margin {
+                bottom: inset.min(2),
+                ..Margin::symmetric(inset, 0)
+            })
+            .show(ui, |ui| {
+                let span = Some(wrap);
+                rich_body(ui, view, message, text, wrap, Some(reserve), span, actions)
+            })
+            .inner;
+    }
+    // Copying across messages still brings the link.
+    if let Some(copy_rows) = view.copy_rows {
+        copy_rows
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(transcript_row(view, message, text.to_owned(), Vec::new()));
+    }
+    // The time shares the site's line where both fit.
+    let right = ui.min_rect().left() + width - f32::from(post_inset(view, message));
+    (site.right() + 8.0 + reserve <= right).then(|| {
+        // A point up, the smaller time stands on the site's baseline.
+        let middle = site.center().y - 1.0;
+        Rect::from_min_max(
+            pos2(right - reserve, middle - FOOTER_HEIGHT / 2.0),
+            pos2(right, middle + FOOTER_HEIGHT / 2.0),
+        )
+    })
+}
+
+/// The button under a message with a large card, opening the post on its site.
+fn post_button(view: &View<'_>, message: &Message) -> Option<crate::model::InteractiveCard> {
+    let Content::Text { text, preview } = &message.content else {
+        return None;
+    };
+    let url = match preview {
+        Some(preview) if link_card(view, message).is_some() => preview.url.clone(),
+        _ => match post_link(view, text)? {
+            (link, Some(crate::model::Post::Ready(..))) => link,
+            _ => return None,
+        },
+    };
+    let name = crate::posts::site_name(&url)?;
+    Some(crate::model::InteractiveCard {
+        buttons: vec![crate::model::InteractiveButton {
+            label: crate::i18n::gettext(view.locale, "View on {}").replace("{}", name),
+            url: Some(url),
+            action: Default::default(),
+        }],
+        ..Default::default()
+    })
 }
 
 /// The size in pixels of the picture or video a large card shows in this
@@ -11682,15 +11828,20 @@ fn post_card(
     card: &PostCard<'_>,
     width: f32,
     actions: &mut Vec<Action>,
-) {
+) -> Rect {
     let palette = view.palette;
     let bubble = bubble_id(&view.chat.id, &message.id);
-    let inner = (width - 16.0).max(0.0);
+    let margin = Margin {
+        top: 6,
+        bottom: 2,
+        ..Margin::symmetric(post_inset(view, message), 0)
+    };
+    // Nothing above it, so its corners are the bubble's.
+    let first = ui.cursor().top() <= ui.min_rect().top() + 0.5;
+    let mut site_line = Rect::NOTHING;
+    let inner = (width - margin.sum().x).max(0.0);
     let mut picture = None;
-    let mut open = false;
     let rect = Frame::new()
-        .fill(palette.window.gamma_multiply(0.35))
-        .corner_radius(CornerRadius::same(6))
         .show(ui, |ui| {
             ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(width);
@@ -11701,16 +11852,19 @@ fn post_card(
                     let area = vec2(width, area.y * width / area.x.max(1.0))
                         .min(vec2(width, PICTURE_HEIGHT));
                     let (rect, response) = ui.allocate_exact_size(area, Sense::click());
-                    post_picture(ui, view, message, card, bytes, rect, response, actions);
+                    post_picture(
+                        ui, view, message, card, bytes, rect, first, response, actions,
+                    );
                     picture = Some(rect);
                 }
-                Frame::new().inner_margin(Margin::same(8)).show(ui, |ui| {
+                Frame::new().inner_margin(margin).show(ui, |ui| {
                     ui.set_width(inner);
                     ui.spacing_mut().item_spacing.y = 4.0;
                     let mut line = |text: &str, font, color, lines| {
                         let line = widgets::line(ui, text, font, color, inner, lines);
                         let (rect, _) = ui.allocate_exact_size(line.size(), Sense::hover());
                         line.paint(ui, rect.min, color);
+                        site_line = rect;
                     };
                     if let Some(title) = &card.preview.title {
                         line(title, theme::semibold(13.5), palette.text, 2);
@@ -11738,26 +11892,15 @@ fn post_card(
     // The picture has its own click; the words under it open the post.
     let mut words = rect;
     words.min.y = picture.map_or(rect.top(), |picture| picture.bottom());
-    open |= ui
+    if ui
         .interact(
             words,
             ui.scope_id().with((card.kind, &message.id)),
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked();
-    if let Some(name) = crate::posts::site_name(card.link) {
-        ui.add_space(4.0);
-        let label = crate::i18n::gettext(view.locale, "View on {}").replace("{}", name);
-        open |= ui
-            .allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Center), |ui| {
-                ui.set_width(width);
-                theme::soft_button(ui, &palette, None, &label, false)
-            })
-            .inner
-            .clicked();
-    }
-    if open {
+        .clicked()
+    {
         actions.push(Action::OpenUrl(card.link.to_owned()));
     }
     if ui.input(|input| input.pointer.secondary_clicked())
@@ -11770,7 +11913,7 @@ fn post_card(
             data.insert_temp(right_clicked_link_id(), url.to_owned());
         });
     }
-    ui.add_space(4.0);
+    site_line
 }
 
 /// The picture of a large card in `rect`, or its video while that plays.
@@ -11782,17 +11925,44 @@ fn post_picture(
     card: &PostCard<'_>,
     bytes: &[u8],
     rect: Rect,
+    first: bool,
     response: egui::Response,
     actions: &mut Vec<Action>,
 ) {
     use crate::model::PostVideo;
     use crate::video::State;
-    // Rounded where the card is.
-    let radius = CornerRadius {
-        nw: 6,
-        ne: 6,
-        sw: 0,
-        se: 0,
+    // On the bubble's own edge it takes the bubble's top corners, and is
+    // square where words or a quote meet it.
+    let (radius, tail) = match post_edge(view, message) {
+        Some(0) if first => {
+            let id = bubble_id(&view.chat.id, &message.id).with("corners");
+            let (corners, tail) = ui
+                .ctx()
+                .data(|data| data.get_temp::<(CornerRadius, Option<widgets::Side>)>(id))
+                .unwrap_or_default();
+            let corners = CornerRadius {
+                sw: 0,
+                se: 0,
+                ..corners
+            };
+            (corners, tail)
+        }
+        Some(_) => (CornerRadius::ZERO, None),
+        None => (CornerRadius::same(6), None),
+    };
+    let whole = Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0));
+    let paint_tail = |texture, uv| {
+        if let Some(side) = tail {
+            let scale = ui.ctx().pixels_per_point();
+            ui.painter().add(widgets::picture_tail(
+                &view.palette,
+                rect,
+                side,
+                texture,
+                uv,
+                scale,
+            ));
+        }
     };
     let video = view
         .post_videos
@@ -11808,17 +11978,18 @@ fn post_picture(
             view.video.saw(&message.id);
         }
         if let Some(frame) = status.as_ref().and_then(|status| status.frame.as_ref()) {
+            paint_tail(frame.id(), whole);
             ui.painter().rect_filled(rect, radius, Color32::BLACK);
-            paint_texture(
-                ui,
-                fit_within(frame.resolution_vec2(), rect),
-                frame.id(),
-                Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
-                6.0,
-            );
+            let fitted = fit_within(frame.resolution_vec2(), rect);
+            paint_texture(ui, fitted, frame.id(), whole, radius);
         } else {
             let name = format!("{}-{}-large", message.id, card.kind);
             let uri = thumbnail_uri(ui.ctx(), &message.chat, &name, bytes);
+            if let Ok(egui::load::TexturePoll::Ready { texture }) =
+                egui::Image::new(uri.clone()).load_for_size(ui.ctx(), rect.size())
+            {
+                paint_tail(texture.id, wallpaper::cover_uv(texture.size, rect.size()));
+            }
             paint_cover(ui, uri, rect, radius);
         }
         let state = status.as_ref().map(|status| status.state);
@@ -11863,7 +12034,10 @@ fn post_picture(
                         Color32::WHITE,
                     );
                     let chip = Rect::from_min_size(
-                        pos2(rect.left() + 8.0, rect.bottom() - galley.size().y - 14.0),
+                        pos2(
+                            rect.left() + f32::from(WORDS_EDGE),
+                            rect.bottom() - galley.size().y - 14.0,
+                        ),
                         galley.size() + vec2(12.0, 6.0),
                     );
                     ui.painter().rect_filled(
@@ -13346,14 +13520,15 @@ fn video_note(
 
 /// Paints a texture into `rect` with rounded corners; a radius of half the
 /// side makes a circle.
-fn paint_texture(ui: &egui::Ui, rect: Rect, texture: egui::TextureId, uv: Rect, radius: f32) {
+fn paint_texture(
+    ui: &egui::Ui,
+    rect: Rect,
+    texture: egui::TextureId,
+    uv: Rect,
+    radius: impl Into<CornerRadius>,
+) {
     ui.painter().add(
-        egui::epaint::RectShape::filled(
-            rect,
-            CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8),
-            Color32::WHITE,
-        )
-        .with_texture(texture, uv),
+        egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(texture, uv),
     );
 }
 

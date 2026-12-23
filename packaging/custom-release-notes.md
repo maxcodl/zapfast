@@ -21,19 +21,14 @@ Windows may say it does not know this app, because it is not signed. Choose **Mo
 
 ## New
 
-- **Big cards for links.** A link to Instagram, TikTok, X, YouTube, Reddit, Bluesky or Pixiv that came with a large picture shows it in its own shape: tall for reels, wide for landscape videos.
-- **Play the video in the chat.** With **Settings > Chats > Show public posts** on, click the picture to play it. YouTube still opens in your browser, because it does not give its videos to other apps.
-- **Fallback sources.** If one site cannot show a post, ZapFast tries the next one by itself. You can edit the list in the settings. Each site it asks sees which post you looked at and your internet address, never your chats.
+- **Cleaner link cards.** The picture of a link to Instagram, TikTok, X, YouTube, Reddit, Bluesky or Pixiv now fills the message to its edges, with the same round corners.
+- **A button in place of the long address.** "View on Instagram" (or the site's own name) sits under the card and opens the post. If you or they wrote something with the link, those words and the link stay.
+- **Tidier lines.** The title, the site and the video's length start on one line, and the time sits beside the site's name. Only the first message after the other person's has a tail.
 
-## Fixed
+## Since 1.2.1
 
-- **The sticker picker opens without the long wait.** With many packs it could sit on "Loading your stickers…" for a long time after each start. The stickers now show first, and their emoji tags follow in the background, so searching by emoji can miss some for the first minute.
-- **Instagram posts and reels show their picture again** with **Show public posts** on. The site that read them had stopped working.
-- **Installing on NixOS.** Version 1.2 stopped with a time zone error in its own tests. This version gives them the time zone list they need.
-
-## Calls
-
-- The log now notes how loud the sound sent to the other person is, to find out why they sometimes cannot hear you. It never holds the sound itself.
+- **Play the video in the chat.** With **Settings > Chats > Show public posts** on, click the picture to play it. If one site cannot show a post, ZapFast tries the next one by itself. Each site it asks sees which post you looked at and your internet address, never your chats. YouTube opens in your browser.
+- **The sticker picker opens without the long wait.** Emoji tags follow in the background, so searching by emoji can miss some for the first minute.
 
 ## Good to know
 

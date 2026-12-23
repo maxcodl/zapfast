@@ -4736,7 +4736,12 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                         index == 1,
                         base + index as i64,
                         Content::Text {
-                            text: link.to_owned(),
+                            // Words of its own stay under the card.
+                            text: if index == 1 {
+                                format!("look at this {link}")
+                            } else {
+                                link.to_owned()
+                            },
                             preview: Some(LinkPreview {
                                 url: link.to_owned(),
                                 title: Some(
@@ -30887,8 +30892,8 @@ mod bubble_detail_tests {
         }
         assert!(shape("card-tall").x < shape("card-wide").x);
 
-        let press = |app: &mut App, id: &str| {
-            let pos = rect(&ctx, place(id)).unwrap().left_top() + egui::vec2(30.0, 30.0);
+        let press_at = |app: &mut App, place: egui::Id| {
+            let pos = rect(&ctx, place).unwrap().left_top() + egui::vec2(30.0, 20.0);
             let button = |pressed| egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,
@@ -30932,7 +30937,19 @@ mod bubble_detail_tests {
                 .collect();
             (opened, asked)
         };
+        let press = |app: &mut App, id: &str| press_at(app, place(id));
         let reel = "https://www.instagram.com/reel/demo/".to_owned();
+        // The link itself is behind the button; other words stay.
+        let bubble = |id: &str| crate::ui::conversation::bubble_id(&chat, id);
+        assert!(rect(&ctx, bubble("card-tall").with("body")).is_none());
+        assert!(rect(&ctx, bubble("card-photo").with("body")).is_some());
+        assert_eq!(
+            press_at(
+                &mut app,
+                bubble("card-tall").with(("interactive-button", 0usize))
+            ),
+            (vec![reel.clone()], vec![])
+        );
         assert_eq!(
             press(&mut app, "card-tall"),
             (vec![], vec![("card-tall".to_owned(), 6)]),
@@ -30980,6 +30997,51 @@ mod bubble_detail_tests {
         app.post_videos.clear();
         app.settings.post_previews = false;
         assert_eq!(press(&mut app, "card-tall"), (vec![reel], vec![]));
+    }
+
+    /// Of link cards one after another only the first has a tail, and the
+    /// others round both of their picture's top corners.
+    #[test]
+    fn only_the_first_link_card_of_a_run_has_a_tail() {
+        use crate::ui::widgets::Side;
+        let mut app = app();
+        apply_flags(&mut app, Some("post-cards"));
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let chat = app.open_chat.clone().unwrap();
+        let shape = |app: &mut App, id: &str| {
+            for _ in 0..4 {
+                frames(app, &ctx, egui::vec2(1180.0, 1700.0));
+            }
+            let id = crate::ui::conversation::bubble_id(&chat, id).with("corners");
+            let (corners, tail) = ctx
+                .data(|data| data.get_temp::<(egui::CornerRadius, Option<Side>)>(id))
+                .unwrap();
+            (corners.nw > 0, corners.ne > 0, tail)
+        };
+        // Theirs, ours, theirs: each answers the other side.
+        assert_eq!(
+            shape(&mut app, "card-wide"),
+            (false, true, Some(Side::Left))
+        );
+        assert_eq!(
+            shape(&mut app, "card-photo"),
+            (true, false, Some(Side::Right))
+        );
+        assert_eq!(
+            shape(&mut app, "card-tall"),
+            (false, true, Some(Side::Left))
+        );
+        // All theirs: one run.
+        let rows = &mut app.conversations.get_mut(&chat).unwrap().messages;
+        rows[1].from_me = false;
+        rows[1].sender = rows[0].sender.clone();
+        assert_eq!(
+            shape(&mut app, "card-wide"),
+            (false, true, Some(Side::Left))
+        );
+        assert_eq!(shape(&mut app, "card-photo"), (true, true, None));
+        assert_eq!(shape(&mut app, "card-tall"), (true, true, None));
     }
 
     /// A public post loads only when asked for, from its helper site, shows

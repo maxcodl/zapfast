@@ -1803,6 +1803,45 @@ pub fn bubble_corners(palette: &Palette, tail: Option<Side>) -> CornerRadius {
     corners
 }
 
+/// The tail on `side` of the bubble in `rect`, reaching a little into it.
+fn tail_outline(palette: &Palette, rect: Rect, side: Side) -> Vec<egui::Pos2> {
+    let (edge, out, into): (f32, f32, f32) = match side {
+        Side::Left => (rect.left(), -TAIL_WIDTH, 3.0),
+        Side::Right => (rect.right(), TAIL_WIDTH, -3.0),
+    };
+    let top = rect.top();
+    let reach = TAIL_HEIGHT * (TAIL_WIDTH + into.abs()) / TAIL_WIDTH;
+    let tip = pos2(edge + out, top);
+    let foot = pos2(edge + into, top + reach);
+    let mut points = vec![pos2(edge + into, top), foot];
+    points.extend(rounded_tip(tip, foot, palette.rounded(TAIL_TIP)));
+    // Clockwise winding either way.
+    if side == Side::Right {
+        points.reverse();
+    }
+    points
+}
+
+/// The tail of a bubble whose picture, `uv` of `texture`, fills `rect` to its
+/// edge: the picture carries on into it, so the two read as one shape.
+pub fn picture_tail(
+    palette: &Palette,
+    rect: Rect,
+    side: Side,
+    texture: egui::TextureId,
+    uv: Rect,
+    pixels_per_point: f32,
+) -> egui::Shape {
+    let outline = tail_outline(palette, rect, side);
+    let mut mesh = fill_outline(&outline, |_| Color32::WHITE, 1.0 / pixels_per_point);
+    mesh.texture_id = texture;
+    for vertex in &mut mesh.vertices {
+        let inside = rect.clamp(vertex.pos);
+        vertex.uv = uv.lerp_inside((inside - rect.min) / rect.size());
+    }
+    egui::Shape::mesh(mesh)
+}
+
 /// The tail's tip rounded by `radius`, from its slope up from `foot` round to
 /// its level top. A sharp one is the point itself.
 fn rounded_tip(tip: egui::Pos2, foot: egui::Pos2, radius: f32) -> Vec<egui::Pos2> {
@@ -1879,23 +1918,7 @@ pub fn bubble_shape(
     let mut shapes = vec![egui::Shape::Rect(shadow.as_shape(rect, corners))];
     // The tail overlaps the bubble by a few points so no seam shows where
     // the two anti-aliased edges meet.
-    let tail_points = tail.map(|side| {
-        let (edge, out, into): (f32, f32, f32) = match side {
-            Side::Left => (rect.left(), -TAIL_WIDTH, 3.0),
-            Side::Right => (rect.right(), TAIL_WIDTH, -3.0),
-        };
-        let top = rect.top();
-        let reach = TAIL_HEIGHT * (TAIL_WIDTH + into.abs()) / TAIL_WIDTH;
-        let tip = pos2(edge + out, top);
-        let foot = pos2(edge + into, top + reach);
-        let mut points = vec![pos2(edge + into, top), foot];
-        points.extend(rounded_tip(tip, foot, palette.rounded(TAIL_TIP)));
-        // Clockwise winding either way.
-        if side == Side::Right {
-            points.reverse();
-        }
-        points
-    });
+    let tail_points = tail.map(|side| tail_outline(palette, rect, side));
     if let Some(points) = &tail_points {
         let offset = vec2(shadow.offset[0].into(), shadow.offset[1].into());
         // A soft shadow needs no rounding, only to end where the tip does.
