@@ -433,6 +433,37 @@ fn sample_files(app: &App) -> (std::path::PathBuf, std::path::PathBuf) {
     (photo, sticker)
 }
 
+/// A photo and a sticker, both already here.
+fn sample_pictures(app: &App) -> [Content; 2] {
+    let (photo, sticker) = sample_files(app);
+    let mut picture = media(
+        "image/jpeg",
+        stock::SPACEWALK.bytes.len() as u64,
+        Some(stock::SPACEWALK.width),
+        Some(stock::SPACEWALK.height),
+    );
+    picture.path = Some(photo);
+    let mut moving = media(
+        "image/webp",
+        stock::ANIMATED_STICKER.len() as u64,
+        Some(256),
+        Some(256),
+    );
+    moving.path = Some(sticker);
+    [
+        Content::Image {
+            motion: None,
+            caption: None,
+            media: picture,
+        },
+        Content::Sticker {
+            media: moving,
+            animated: true,
+            audio: None,
+        },
+    ]
+}
+
 /// Loads the sample account and opens its first chat.
 pub fn populate(app: &mut App) {
     app.backend.set_offline(true);
@@ -674,7 +705,7 @@ pub fn populate(app: &mut App) {
                 Content::text("Listened, agreed on *all three* points."),
             );
             row.quoted = Some(Quoted {
-                labelled: None,
+                labelled: Some(true),
                 chat: None,
                 id: "ada-voice".into(),
                 sender: ada.into(),
@@ -2497,6 +2528,64 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     failure: crate::backend::ArchiveFailure::Sync,
                 });
             }
+            // Messages from both sides keep arriving, theirs after typing.
+            "arriving" => {
+                let (backend, events) = crate::backend::Backend::detached();
+                let waker = backend.demo_waker();
+                app.backend = backend;
+                let chat = SAMPLES[0].id.to_owned();
+                app.open_chat = Some(chat.clone());
+                // Six, so each kind comes from both sides in turn.
+                let [photo, sticker] = sample_pictures(app);
+                let contents = [
+                    Content::text("On my way"),
+                    Content::text("Great, see you there"),
+                    photo.clone(),
+                    sticker.clone(),
+                    sticker,
+                    photo,
+                ];
+                std::thread::spawn(move || {
+                    use crate::backend::Event;
+                    for n in 0usize.. {
+                        let from_me = n % 2 == 1;
+                        std::thread::sleep(std::time::Duration::from_millis(1500));
+                        if !from_me {
+                            let typing = Event::Typing {
+                                chat: chat.clone(),
+                                sender: chat.clone(),
+                                activity: Some(crate::model::ChatActivity::Typing),
+                            };
+                            if events.send(typing).is_err() {
+                                return;
+                            }
+                            waker.wake();
+                            std::thread::sleep(std::time::Duration::from_millis(1500));
+                        }
+                        let arrival = Event::Messages {
+                            chat: chat.clone(),
+                            messages: vec![message(
+                                &chat,
+                                &format!("arriving-{n}"),
+                                from_me,
+                                crate::util::now(),
+                                contents[n % contents.len()].clone(),
+                            )],
+                            older: false,
+                            complete: false,
+                        };
+                        let stopped = Event::Typing {
+                            chat: chat.clone(),
+                            sender: chat.clone(),
+                            activity: None,
+                        };
+                        if events.send(arrival).is_err() || events.send(stopped).is_err() {
+                            return;
+                        }
+                        waker.wake();
+                    }
+                });
+            }
             "chat-header-menu" => app.open_header_menu = app.open_chat.clone(),
             "chat-theme" => {
                 app.dialog = app.open_chat.clone().map(Dialog::ChatTheme);
@@ -2533,6 +2622,39 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             "poll-voted" => poll_sample(app, true, false),
             "poll-results" => poll_sample(app, true, true),
             "photos" => photos_sample(app),
+            // Photos and a video with an HD copy, not downloaded yet, and a
+            // photo without one.
+            "hd-media" => {
+                photos_sample(app);
+                app.settings.auto_download = false;
+                let chat = SAMPLES[0].id;
+                let rows = &mut app.conversations.get_mut(chat).unwrap().messages;
+                rows.truncate(3);
+                for row in rows.iter_mut() {
+                    row.thumbnail = Some(stock::DUSK.bytes.to_vec());
+                    row.forwarded = false;
+                    let media = row.content.media_at_mut(None).unwrap();
+                    media.path = None;
+                    (media.width, media.height) = (Some(1600), Some(1067));
+                    media.size = 240_000;
+                }
+                let photo = rows[1].content.media().unwrap().clone();
+                rows[1].content = Content::Video {
+                    media: photo,
+                    caption: None,
+                    seconds: Some(42),
+                    gif: false,
+                    note: false,
+                };
+                app.hd_copies.insert(
+                    chat.into(),
+                    [
+                        ("photos-in".to_owned(), 18_400_000),
+                        ("photos-out".to_owned(), 4_700_000),
+                    ]
+                    .into(),
+                );
+            }
             "bubbles" => bubbles_sample(app),
             "drafts" => {
                 // Unsent text in two chats besides the open one, whose
@@ -3244,6 +3366,32 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             // unanswered, missed and declined, voice and video, ours and
             // members' (whose names head their bubbles).
             "call-bubbles" => call_bubbles_sample(app),
+            // Chat rows whose last message is something other than text.
+            "preview-icons" => {
+                for (index, (chat, summary)) in app
+                    .chats
+                    .iter_mut()
+                    .zip([
+                        "Sticker",
+                        "Photo: The view from the pier",
+                        "Voice message (0:42)",
+                        "Document: Notes on the Engine.pdf",
+                        "Location",
+                        "This message was deleted",
+                        "Poll: Pizza after the talks?",
+                        "Missed voice call",
+                        "Video",
+                    ])
+                    .enumerate()
+                {
+                    if let Some(last) = &mut chat.last {
+                        last.from_me = index % 2 == 1;
+                        last.summary = summary.into();
+                        last.full = summary.into();
+                        last.labelled = true;
+                    }
+                }
+            }
             // The Calls tab: with no chat open, its start pane; with the
             // chat that was open, that chat beside the history; with a row
             // picked, that row's chat at the call.
@@ -4412,6 +4560,26 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 hits.sort_by_key(|message| std::cmp::Reverse(message.timestamp));
                 app.search_hits = hits;
             }
+            // After `audio-types`: each of them answers a message.
+            "voice-reply" => {
+                let chat = app.open_chat.clone().unwrap_or_default();
+                for row in app
+                    .conversations
+                    .get_mut(&chat)
+                    .into_iter()
+                    .flat_map(|conversation| &mut conversation.messages)
+                {
+                    row.quoted = Some(crate::model::Quoted {
+                        chat: None,
+                        id: "ada-emoji".into(),
+                        sender: row.sender.clone(),
+                        sender_name: None,
+                        summary: "See you at the pier".into(),
+                        labelled: None,
+                        mentions: Vec::new(),
+                    });
+                }
+            }
             "audio-types" => {
                 let chat = app.open_chat.clone().unwrap_or_default();
                 if let Some(conversation) = app.conversations.get_mut(&chat) {
@@ -4453,7 +4621,9 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 let tone: Vec<f32> = (0..crate::voice::RATE * 6)
                     .map(|i| {
                         let t = i as f32 / crate::voice::RATE as f32;
-                        (t * 220.0 * std::f32::consts::TAU).sin() * 0.4 * (t * 1.3).sin().abs()
+                        // Uneven, as speech is.
+                        let level = (t * 9.0).sin() * (t * 23.0).cos() * (t * 1.7).cos();
+                        (t * 220.0 * std::f32::consts::TAU).sin() * 0.4 * level.abs().sqrt()
                     })
                     .collect();
                 let path = app.dirs.media_cache_dir().join("demo-voice.ogg");
@@ -9920,7 +10090,10 @@ mod tests {
         conversation
             .messages
             .push(message(&chat, "key-fixture", false, newest, content));
-        render(app, ctx);
+        // Until it has slid into place, where a click finds it.
+        for _ in 0..40 {
+            render(app, ctx);
+        }
         focus_messages(app, ctx);
         chat
     }
@@ -14561,6 +14734,7 @@ mod tests {
                 waveform: demo_waveform(),
             },
         )];
+        app.player.hold_paused("voice-speed");
         render(&mut app, &ctx);
         let click = |app: &mut App, id: egui::Id, button: egui::PointerButton| {
             let pos = ctx
@@ -14621,6 +14795,7 @@ mod tests {
                 waveform: demo_waveform(),
             },
         )];
+        app.player.hold_paused("voice-speed");
         render(&mut app, &ctx);
         let click = |app: &mut App, id: egui::Id, button: egui::PointerButton| {
             let pos = ctx
@@ -16537,7 +16712,9 @@ mod tests {
         let galley = |name: &str| {
             drawn
                 .iter()
-                .find(|galley| galley.text() == name)
+                // The chat list names it too, on one line.
+                .filter(|galley| galley.text() == name)
+                .max_by_key(|galley| galley.rows.len())
                 .cloned()
                 .unwrap_or_else(|| panic!("{name:?} is not drawn"))
         };
@@ -18049,20 +18226,15 @@ mod tests {
     fn preview_navigation_stays_at_the_stage_edges() {
         fn controls(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Rect> {
             fn collect(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
-                // The arrows are round buttons: 40-point squares rounded to
-                // their full height.
+                // The arrows are round buttons, 40 points across.
                 match shape {
-                    egui::Shape::Rect(button)
-                        if (button.rect.width() - 40.0).abs() < 1.1
-                            && (button.rect.height() - 40.0).abs() < 1.1
-                            && button.corner_radius.nw >= 19
-                            && button.brush.is_none()
-                            && button.blur_width == 0.0
+                    egui::Shape::Circle(button)
+                        if (button.radius * 2.0 - 40.0).abs() < 1.1
                             && button.fill.a() > 0
                             // The composer's send button, behind the preview.
                             && button.fill != crate::theme::Palette::dark().accent =>
                     {
-                        out.push(button.rect);
+                        out.push(button.visual_bounding_rect());
                     }
                     egui::Shape::Vec(shapes) => {
                         for shape in shapes {
@@ -27344,10 +27516,15 @@ mod tests {
             shapes
                 .iter()
                 .filter_map(|clipped| match &clipped.shape {
-                    egui::Shape::Rect(rect) if rect.fill == color => Some(rect.rect),
+                    egui::Shape::Circle(disc) if disc.fill == color => {
+                        Some(egui::Rect::from_center_size(
+                            disc.center,
+                            egui::Vec2::splat(disc.radius * 2.0),
+                        ))
+                    }
                     _ => None,
                 })
-                .filter(|rect| (rect.width() - rect.height()).abs() < 0.1 && rect.width() > 36.0)
+                .filter(|rect| rect.width() > 36.0)
                 .max_by(|a, b| a.bottom().total_cmp(&b.bottom()))
                 .expect("the round button")
         };
@@ -29640,6 +29817,148 @@ mod bubble_detail_tests {
         (app, ctx)
     }
 
+    /// A photo or video that will download in HD says so in its corner until
+    /// it is here; one in standard quality never does.
+    #[test]
+    fn hd_media_is_marked_until_it_is_downloaded() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("hd-media"));
+        let size = egui::vec2(1180.0, 1400.0);
+        let chat = SAMPLES[0].id;
+        let badge = |ctx: &egui::Context, id: &str| {
+            let bubble = crate::ui::conversation::bubble_id(chat, id);
+            let badge = rect(ctx, bubble.with("hd-badge"))?;
+            let frame = rect(ctx, bubble.with("rect")).expect("the bubble was drawn");
+            assert!(frame.contains_rect(badge), "{id}: {badge:?} in {frame:?}");
+            Some(badge)
+        };
+        frames(&mut app, &ctx, size);
+        assert!(badge(&ctx, "photos-in").is_some());
+        assert!(badge(&ctx, "photos-out").is_some());
+        assert!(badge(&ctx, "photos-caption").is_none());
+        let here = stock::save_photo(&app.dirs.media_cache_dir(), stock::DUSK);
+        // One sent large without a separate copy is HD too, and one already
+        // here is not marked.
+        let rows = &mut app.conversations.get_mut(chat).unwrap().messages;
+        rows[0].content.media_at_mut(None).unwrap().width = Some(4096);
+        rows[2].content.media_at_mut(None).unwrap().path = Some(here);
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        frames(&mut app, &ctx, size);
+        assert!(badge(&ctx, "photos-caption").is_some());
+        assert!(badge(&ctx, "photos-out").is_none());
+    }
+
+    /// A message sent or received at the end of a chat slides up into place
+    /// and then rests; opening a chat or receiving many at once does not move.
+    #[test]
+    fn a_new_message_slides_into_place() {
+        let words = |id: &str| format!("slide {id}");
+        let row = |id: &str, from_me: bool| {
+            message(
+                SAMPLES[0].id,
+                id,
+                from_me,
+                crate::util::now(),
+                Content::text(words(id)),
+            )
+        };
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.open_chat = Some(SAMPLES[0].id.into());
+        app.scroll_to_bottom = true;
+        let mut time = 10.0;
+        // Where the words are drawn in the conversation, on the next frame.
+        let mut drawn = |app: &mut App, id: &str| {
+            time += 0.05;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1180.0, 780.0),
+                    )),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    app.background_frame(&ctx);
+                    app.frame_ui(ui);
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == words(id) => Some(text.pos.y),
+                    _ => None,
+                })
+        };
+        let chat = SAMPLES[0].id;
+        let push = |app: &mut App, rows: Vec<crate::model::Message>| {
+            let messages = &mut app.conversations.get_mut(chat).unwrap().messages;
+            messages.extend(rows);
+            app.scroll_to_bottom = true;
+        };
+        push(&mut app, vec![row("first", false)]);
+        let opened: Vec<_> = (0..6).map(|_| drawn(&mut app, "first")).collect();
+        assert_eq!(opened[3], opened[5], "opening a chat does not slide");
+        for (id, from_me) in [("theirs", false), ("ours", true)] {
+            push(&mut app, vec![row(id, from_me)]);
+            let places: Vec<f32> = (0..20).filter_map(|_| drawn(&mut app, id)).collect();
+            let rest = *places.last().unwrap();
+            let start = places.iter().copied().fold(f32::MIN, f32::max);
+            assert!(start > rest + 10.0, "{id} starts lower: {places:?}");
+            let highest = places.iter().position(|place| *place == start).unwrap();
+            assert!(
+                places[highest..].windows(2).all(|pair| pair[1] <= pair[0]),
+                "{id} only rises: {places:?}"
+            );
+            assert!(
+                places.iter().filter(|place| **place > rest + 0.5).count() >= 4,
+                "{id} takes its time: {places:?}"
+            );
+            assert_eq!(places[places.len() - 2], rest, "{id} rests: {places:?}");
+        }
+        // A picture or sticker carries the message before it up as it slides.
+        for (n, content) in sample_pictures(&app).into_iter().enumerate() {
+            for from_me in [false, true] {
+                let before = format!("before-{n}-{from_me}");
+                push(&mut app, vec![row(&before, from_me)]);
+                let start = (0..20).filter_map(|_| drawn(&mut app, &before)).last();
+                let start = start.expect("the message before is drawn");
+                let mut picture = row(&format!("picture-{n}-{from_me}"), from_me);
+                picture.content = content.clone();
+                push(&mut app, vec![picture]);
+                let places: Vec<f32> = (0..20).filter_map(|_| drawn(&mut app, &before)).collect();
+                let rest = *places.last().unwrap();
+                assert!(start > rest + 50.0, "{before} moves: {start} {places:?}");
+                assert!(
+                    places.windows(2).all(|pair| pair[1] <= pair[0]),
+                    "{before} only rises: {places:?}"
+                );
+                assert!(
+                    places.iter().filter(|place| **place > rest + 0.5).count() >= 4,
+                    "{before} takes its time: {places:?}"
+                );
+            }
+        }
+        push(
+            &mut app,
+            (0..6).map(|n| row(&format!("many-{n}"), false)).collect(),
+        );
+        let places: Vec<f32> = (0..12).filter_map(|_| drawn(&mut app, "many-5")).collect();
+        let rest = *places.last().unwrap();
+        assert!(
+            places.iter().all(|place| *place <= rest + 0.5),
+            "a catch-up does not slide: {places:?}"
+        );
+    }
+
     /// Their voice message carries a dot until it is heard; ours never does.
     #[test]
     fn an_unheard_voice_message_has_a_dot() {
@@ -29676,7 +29995,143 @@ mod bubble_detail_tests {
         }
     }
 
-    /// A heard voice message's waveform takes the read ticks' colour.
+    /// Emoji alone start as far from their bubble's side as text does and
+    /// centre in it by their ink, however many they are, whoever sent them
+    /// and at whatever zoom.
+    #[test]
+    fn large_emoji_sit_in_the_middle_of_their_bubble() {
+        let face = "\u{1F600}";
+        let picture = fastframe_emoji::get().render(face, 72).expect("a picture");
+        let [width, height] = picture.size;
+        let mut ink = egui::Rect::NOTHING;
+        for (index, pixel) in picture.rgba.as_chunks::<4>().0.iter().enumerate() {
+            if pixel[3] > 64 {
+                ink = ink.union(egui::Rect::from_min_size(
+                    egui::pos2((index % width) as f32, (index / width) as f32),
+                    egui::Vec2::splat(1.0),
+                ));
+            }
+        }
+        for zoom in [1.0, 1.1, 1.5] {
+            for (from_me, count) in [(true, 1), (true, 2), (true, 3), (false, 1), (false, 3)] {
+                let mut app = app();
+                apply_flags(&mut app, Some("bubbles"));
+                app.settings.zoom = zoom;
+                let chat = app.open_chat.clone().unwrap();
+                let rows = &mut app.conversations.get_mut(&chat).unwrap().messages;
+                rows.retain(|row| row.id == "bubbles-out-2");
+                rows[0].from_me = from_me;
+                rows[0].content = Content::text(face.repeat(count));
+                let ctx = egui::Context::default();
+                app.attach(&ctx);
+                let shapes = frames(&mut app, &ctx, egui::vec2(1180.0, 780.0));
+                let bubble = rect(
+                    &ctx,
+                    crate::ui::conversation::bubble_id(&chat, "bubbles-out-2").with("rect"),
+                )
+                .expect("the bubble is drawn");
+                let pictures: Vec<egui::Rect> = shapes
+                    .iter()
+                    .map(|clipped| (&clipped.shape, clipped.shape.visual_bounding_rect()))
+                    .filter(|(shape, at)| {
+                        shape.texture_id() != egui::TextureId::default()
+                            && bubble.contains(at.center())
+                            && at.height() > 25.0
+                            && at.height() < 80.0
+                    })
+                    .map(|(_, at)| at)
+                    .collect();
+                let what = format!("zoom {zoom}, from me: {from_me}, {count} emoji");
+                assert_eq!(pictures.len(), count, "{what}: {pictures:?}");
+                let first = pictures
+                    .iter()
+                    .copied()
+                    .min_by(|a, b| a.left().total_cmp(&b.left()))
+                    .unwrap();
+                let scale = first.height() / height as f32;
+                let middle = first.top() + ink.center().y * scale;
+                assert!(
+                    (middle - bubble.center().y).abs() < 1.0,
+                    "{what}: ink centred at {middle} in {bubble:?}"
+                );
+                let left = first.left() + ink.left() * scale - bubble.left();
+                assert!(
+                    (left - 10.0).abs() < 1.0,
+                    "{what}: ink {left} from the side"
+                );
+            }
+        }
+    }
+
+    /// The play button, waveform and speed chip of a voice message share one
+    /// middle, also under a quote, which the button keeps clear of. The
+    /// button's disc is a true circle: a rectangle rounded into one drew
+    /// thin diagonal lines across it at some zooms.
+    #[test]
+    fn a_voice_players_controls_share_one_middle() {
+        for zoom in [1.0, 1.1, 1.25] {
+            for from_me in [true, false] {
+                for reply in [false, true] {
+                    let mut app = app();
+                    let page = if reply {
+                        "audio-types,voice-reply"
+                    } else {
+                        "audio-types"
+                    };
+                    apply_flags(&mut app, Some(page));
+                    app.settings.zoom = zoom;
+                    let chat = app.open_chat.clone().unwrap();
+                    for row in &mut app.conversations.get_mut(&chat).unwrap().messages {
+                        row.from_me = from_me;
+                    }
+                    let ctx = egui::Context::default();
+                    app.attach(&ctx);
+                    let shapes = frames(&mut app, &ctx, egui::vec2(1180.0, 780.0));
+                    let bubble = crate::ui::conversation::bubble_id(&chat, "audio-original");
+                    let what = format!("zoom {zoom}, from me: {from_me}, reply: {reply}");
+                    let wave = rect(&ctx, bubble.with("voice-waveform")).expect("waveform");
+                    let frame = rect(&ctx, bubble.with("rect")).expect("bubble");
+                    let middle = shapes
+                        .iter()
+                        .find_map(|clipped| match &clipped.shape {
+                            egui::Shape::Circle(disc)
+                                if frame.contains(disc.center)
+                                    && disc.center.x < wave.left()
+                                    && disc.radius > 10.0 =>
+                            {
+                                Some(disc.center.y)
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| panic!("{what}: a circle behind the play icon"));
+                    assert!(
+                        (middle - wave.center().y).abs() < 0.6,
+                        "{what}: button at {middle}, waveform {wave:?}"
+                    );
+                    let chip = crate::ui::conversation::speed_chip_id(&chat, "audio-original");
+                    if let Some(chip) = rect(&ctx, chip) {
+                        assert!((chip.center().y - middle).abs() < 0.6, "{what}: {chip:?}");
+                    }
+                    let picture = rect(&ctx, bubble.with("voice-picture")).expect("picture");
+                    assert!(frame.contains_rect(picture), "{what}: {picture:?}");
+                    if !reply {
+                        assert!(
+                            (picture.center().y - frame.center().y).abs() < 1.1,
+                            "{what}: picture {picture:?} in {frame:?}"
+                        );
+                    }
+                    if reply {
+                        let quote = rect(&ctx, bubble.with("quote")).expect("quote");
+                        let gap = picture.top() - quote.bottom();
+                        assert!((gap - 8.0).abs() < 1.0, "{what}: {gap} under the quote");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A heard voice message's playhead takes the read ticks' colour, over
+    /// quiet bars, as in WhatsApp.
     #[test]
     fn a_heard_voice_message_changes_colour() {
         for (from_me, status, heard) in [
@@ -29707,11 +30162,11 @@ mod bubble_detail_tests {
                 |ui| crate::ui::show(&mut app, ui),
             );
             output.textures_delta.clear();
-            let (mut coloured, mut quiet) = (0, 0);
+            let (mut coloured, mut quiet, mut knob) = (0, 0, None);
             for shape in &output.shapes {
                 if let egui::Shape::Rect(bar) = &shape.shape
                     && wave.contains_rect(bar.rect)
-                    && (bar.rect.width() - 2.0).abs() < 0.01
+                    && (bar.rect.width() - 2.6).abs() < 0.01
                 {
                     if bar.fill == read {
                         coloured += 1;
@@ -29720,9 +30175,23 @@ mod bubble_detail_tests {
                     }
                 }
             }
-            assert!(coloured + quiet > 10, "the bars are drawn");
-            let expected = if heard { quiet } else { coloured };
-            assert_eq!(expected, 0, "from me: {from_me}, {status:?}");
+            for shape in &output.shapes {
+                if let egui::Shape::Circle(disc) = &shape.shape
+                    && wave.contains(disc.center)
+                {
+                    knob = Some(disc.fill);
+                }
+            }
+            assert!(quiet > 10, "the bars are drawn");
+            assert_eq!(coloured, 0, "no bar is played yet");
+            let expected = if heard {
+                read
+            } else if from_me {
+                app.palette.text
+            } else {
+                app.palette.accent
+            };
+            assert_eq!(knob, Some(expected), "from me: {from_me}, {status:?}");
         }
     }
 
@@ -29775,9 +30244,15 @@ mod bubble_detail_tests {
                             }
                             let chip =
                                 rect(&ctx, crate::ui::conversation::speed_chip_id(&chat, id));
+                            // A voice message at rest shows its sender there.
+                            let picture = rect(&ctx, bubble.with("voice-picture"));
+                            assert_eq!(picture.is_some(), voice);
+                            if let Some(picture) = picture {
+                                assert!(frame.contains_rect(picture), "picture fits in bubble");
+                            }
                             assert_eq!(
                                 chip.is_some(),
-                                downloaded,
+                                downloaded && !voice,
                                 "playable audio retains speed control"
                             );
                             if let Some(chip) = chip {
@@ -29864,6 +30339,36 @@ mod bubble_detail_tests {
         );
     }
 
+    /// A chat's last message other than text has its icon beside it, level
+    /// with the words, which start clear of it.
+    #[test]
+    fn a_chat_row_shows_the_icon_of_its_last_message() {
+        for zoom in [1.0, 1.25] {
+            let mut app = app();
+            let ctx = egui::Context::default();
+            apply_flags(&mut app, Some("preview-icons"));
+            app.settings.zoom = zoom;
+            app.attach(&ctx);
+            let shapes = frames(&mut app, &ctx, egui::vec2(1180.0, 780.0));
+            let words = shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "Pizza after the talks?" => {
+                        Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                    }
+                    _ => None,
+                })
+                .expect("the caption without its label");
+            let beside = shapes.iter().any(|clipped| {
+                let icon = clipped.shape.visual_bounding_rect();
+                (icon.width() - 15.0).abs() < 1.1
+                    && (icon.center().y - words.center().y).abs() < 1.0
+                    && (2.0..8.0).contains(&(words.left() - icon.right()))
+            });
+            assert!(beside, "zoom {zoom}: an icon before {words:?}");
+        }
+    }
+
     /// A voice message carries its time and ticks on the duration's line,
     /// as on the phone, rather than on a line of their own under it.
     #[test]
@@ -29891,7 +30396,7 @@ mod bubble_detail_tests {
                 "{id}: the bubble closes under the time ({footer:?} in {frame:?})"
             );
             assert!(
-                frame.height() <= 60.0,
+                frame.height() <= 72.0,
                 "{id}: no line of its own for the time ({footer:?} in {frame:?})"
             );
         }

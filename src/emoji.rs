@@ -114,6 +114,40 @@ pub fn paint(ui: &egui::Ui, galley: &egui::Galley, origin: Pos2, placements: &[S
     fastframe_emoji::paint(ui, galley, origin, placements);
 }
 
+/// How far the first emoji of a line of emoji alone draws right of and below
+/// where it looks even: its ink against the line's start and middle. Fonts
+/// leave room around a picture, and more of it above than below. Measured
+/// once, on a plain face, so faces of every kind keep one line.
+pub fn ink_offset(galley: &egui::Galley) -> egui::Vec2 {
+    static FACE: std::sync::OnceLock<Option<(egui::Vec2, Rect)>> = std::sync::OnceLock::new();
+    setup();
+    let face = FACE.get_or_init(|| {
+        let picture = fastframe_emoji::get().render("😀", 72)?;
+        let [width, _] = picture.size;
+        let mut ink = Rect::NOTHING;
+        for (index, pixel) in picture.rgba.as_chunks::<4>().0.iter().enumerate() {
+            if pixel[3] > 64 {
+                let at = egui::pos2((index % width) as f32, (index / width) as f32);
+                ink = ink.union(Rect::from_min_size(at, egui::Vec2::splat(1.0)));
+            }
+        }
+        let size = egui::vec2(picture.size[0] as f32, picture.size[1] as f32);
+        ink.is_positive().then_some((size, ink))
+    });
+    let (Some((size, ink)), Some(cell)) = (face, fastframe_emoji::placeholder_rects(galley).next())
+    else {
+        return egui::Vec2::ZERO;
+    };
+    // Where `fastframe_emoji::paint` puts a picture in its cell: 1.08 of the
+    // height unless too wide, and 0.02 of it under the middle.
+    let scale = (cell.width() / size.x).min(cell.height() * 1.08 / size.y);
+    let picture = cell.center() + egui::vec2(0.0, cell.height() * 0.02) - *size * scale / 2.0;
+    egui::vec2(
+        picture.x + ink.left() * scale - cell.left(),
+        picture.y + ink.center().y * scale - cell.center().y,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

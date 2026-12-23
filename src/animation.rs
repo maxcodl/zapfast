@@ -31,6 +31,8 @@ const MAX_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Global texture-frame budget. Least-recently-used animations are removed first.
 const MAX_RESIDENT_FRAMES: usize = 450;
+/// The same budget in bytes of pixels: 450 sticker frames are 180 MB.
+const MAX_RESIDENT_BYTES: usize = 64 * 1024 * 1024;
 
 static DECODING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -63,6 +65,13 @@ struct Playing {
     complete: bool,
     /// A decode of every frame is running for this poster.
     upgrading: bool,
+}
+
+impl Playing {
+    /// Bytes of pixels its frames hold.
+    fn bytes(&self) -> usize {
+        self.frames.iter().map(|(frame, _)| frame.byte_size()).sum()
+    }
 }
 
 enum Entry {
@@ -763,23 +772,28 @@ pub(crate) fn video_frame(path: &Path, index: usize) -> Option<ColorImage> {
 /// one being drawn and any animation still playing on screen. Paused entries
 /// lose their decoded frames; unseen entries are evicted.
 fn enforce_budget(animations: &mut Animations, path: &Path, now: Instant) {
-    let mut resident: usize = animations
+    let ready = |entry: &Entry| match entry {
+        Entry::Ready(playing) => (playing.frames.len(), playing.bytes()),
+        _ => (0, 0),
+    };
+    let (mut resident, mut bytes) = animations
         .entries
         .values()
-        .map(|entry| match entry {
-            Entry::Ready(playing) => playing.frames.len(),
-            _ => 0,
-        })
-        .sum();
-    while resident > MAX_RESIDENT_FRAMES {
+        .map(ready)
+        .fold((0, 0), |sum, one| (sum.0 + one.0, sum.1 + one.1));
+    while resident > MAX_RESIDENT_FRAMES || bytes > MAX_RESIDENT_BYTES {
+        // Bytes alone never take a poster that may still be on screen: it
+        // would decode again and push out the next one (#165).
+        let spare_posters = resident <= MAX_RESIDENT_FRAMES;
         let victim = animations
             .entries
             .iter()
             .filter(|(entry_path, entry)| {
                 entry_path.as_path() != path
                     && matches!(entry, Entry::Ready(playing)
-                        if !playing.animating
-                            || now.duration_since(playing.last_drawn) >= VISIBLE)
+                        if now.duration_since(playing.last_drawn) >= VISIBLE
+                            || !playing.animating
+                                && !(spare_posters && playing.frames.len() == 1))
             })
             .min_by_key(|(entry_path, entry)| match entry {
                 Entry::Ready(playing) => (
@@ -796,13 +810,16 @@ fn enforce_budget(animations: &mut Animations, path: &Path, now: Instant) {
         match animations.entries.get_mut(&victim) {
             Some(Entry::Ready(playing)) if !playing.animating && playing.frames.len() > 1 => {
                 resident -= playing.frames.len() - 1;
+                bytes -= playing.bytes();
                 playing.total = playing.frames[0].1;
                 playing.frames.truncate(1);
+                bytes += playing.bytes();
                 playing.complete = false;
                 playing.upgrading = false;
             }
             Some(Entry::Ready(playing)) => {
                 resident -= playing.frames.len();
+                bytes -= playing.bytes();
                 animations.entries.remove(&victim);
             }
             _ => {
@@ -1717,6 +1734,53 @@ mod tests {
         };
         assert_eq!(old.frames.len(), 1);
         assert!(!old.complete, "it decodes again when it next plays");
+    }
+
+    /// Large frames reach the byte budget long before the frame count. What
+    /// left the screen goes; a poster just drawn stays.
+    #[test]
+    fn large_frames_are_held_to_a_byte_budget() {
+        let ctx = egui::Context::default();
+        let now = Instant::now();
+        let side = 256;
+        let each = side * side * 4;
+        let playing = |name: &str, count: usize, animating: bool, drawn: Instant| {
+            let frames = (0..count)
+                .map(|index| {
+                    let image = ColorImage::filled([side, side], egui::Color32::WHITE);
+                    let name = format!("{name}-{index}");
+                    (
+                        ctx.load_texture(name, image, TextureOptions::LINEAR),
+                        Duration::from_millis(50),
+                    )
+                })
+                .collect();
+            Entry::Ready(Playing {
+                frames,
+                total: Duration::from_secs(1),
+                started: now,
+                last_drawn: drawn,
+                animating,
+                played_in: 0,
+                complete: true,
+                upgrading: false,
+            })
+        };
+        let half = MAX_RESIDENT_BYTES / each / 2 + 1;
+        assert!(2 * half + 1 < MAX_RESIDENT_FRAMES);
+        let mut animations = Animations::default();
+        let gone = now - Duration::from_secs(5);
+        for (name, entry) in [
+            ("gone", playing("gone", half, true, gone)),
+            ("poster", playing("poster", 1, false, now)),
+            ("drawn", playing("drawn", half, true, now)),
+        ] {
+            animations.entries.insert(name.into(), entry);
+        }
+        enforce_budget(&mut animations, Path::new("drawn"), now);
+        let left = |name: &str| animations.entries.contains_key(Path::new(name));
+        assert!(!left("gone"));
+        assert!(left("poster") && left("drawn"));
     }
 
     #[test]

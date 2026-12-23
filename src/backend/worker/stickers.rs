@@ -1567,6 +1567,61 @@ mod tests {
         );
     }
 
+    /// Listing the missing stickers reads every one ever sent, so it is done
+    /// once per opening of the picker, not again after each that failed.
+    #[tokio::test]
+    async fn missing_chat_stickers_are_listed_once_until_the_picker_opens_again() {
+        let (mut worker, _root, _bot, _commands, _events) = picker_worker().await;
+        let chat = "a@s.whatsapp.net".to_owned();
+        sent_sticker_without_file(&worker, &chat, "first", 10);
+        worker.fetch_missing_stickers();
+        assert_eq!(worker.sticker_downloads.len(), 1);
+        sent_sticker_without_file(&worker, &chat, "later", 20);
+        worker
+            .handle_command(Command::Downloaded {
+                card: None,
+                chat: chat.clone(),
+                id: "first".into(),
+                result: Err("Download failed with status: 403".into()),
+            })
+            .await;
+        assert!(worker.sticker_downloads.is_empty(), "not listed again");
+        worker.handle_command(Command::RecentStickers).await;
+        assert!(
+            worker
+                .sticker_downloads
+                .contains(&(chat, "later".to_owned())),
+            "opening the picker lists them afresh"
+        );
+    }
+
+    /// Stickers long gone from the servers once kept the picker asking for
+    /// thousands of them, one after another.
+    #[tokio::test]
+    async fn the_picker_gives_up_after_enough_failed_chat_stickers() {
+        let (mut worker, _root, _bot, _commands, _events) = picker_worker().await;
+        let chat = "a@s.whatsapp.net".to_owned();
+        let give_up = super::super::STICKER_GIVE_UP;
+        for index in 0..give_up + 5 {
+            sent_sticker_without_file(&worker, &chat, &format!("s{index}"), index as i64);
+        }
+        worker.fetch_missing_stickers();
+        let mut asked = 0;
+        while let Some((chat, id)) = worker.sticker_downloads.iter().next().cloned() {
+            asked += 1;
+            worker
+                .handle_command(Command::Downloaded {
+                    card: None,
+                    chat,
+                    id,
+                    result: Err("Download failed with status: 403".into()),
+                })
+                .await;
+        }
+        // One more was already under way beside the last that counted.
+        assert_eq!(asked, give_up + super::super::sticker_pace::IN_FLIGHT - 1);
+    }
+
     /// Recent and chat stickers share one limit: the picker never has more
     /// than `IN_FLIGHT` downloads going between the two.
     #[tokio::test]

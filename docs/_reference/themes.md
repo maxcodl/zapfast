@@ -70,7 +70,7 @@ from that base, so a theme can be as short as one accent colour. Colours are
 | `link` | Links in messages |
 | `read` | The ticks of read messages |
 | `edge` | The thin line along the top of selected chats, the message box and bubbles |
-| `heard` | The waveform and play button of a voice message that was heard |
+| `heard` | The playing position and microphone of a voice message that was heard |
 | `spotlight` | The light under the pointer on a chat; give it transparency, as in `#FFFFFF12` |
 | `close` | The Close button under the pointer, with the custom title bar on Windows |
 

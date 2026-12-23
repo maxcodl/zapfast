@@ -404,7 +404,8 @@ choose **Always** or **Never** for it, whatever Settings say. The choice stays o
 this computer.
 
 A photo or video sent in HD downloads in HD, and in standard quality when the HD
-copy cannot be had. A JPEG you send goes out as the file it is; other pictures
+copy cannot be had. Until it is downloaded an **HD** mark sits in its corner, and
+the size shown is the HD file's. A JPEG you send goes out as the file it is; other pictures
 become high-quality JPEGs at their full size.
 
 A document shows its name on up to two lines, so files whose long names start
@@ -591,10 +592,12 @@ yet.
 
 ## Voice messages
 
-Voice messages play in the chat with a seekable waveform; audio files show a
+Voice messages play in the chat with a seekable waveform and the sender's
+picture; audio files show a
 music icon and a seek bar instead. Audio longer than an hour (less for a file with
 more than two channels or above 48 kHz) does not play in ZapFast. Pausing releases the sound output so it can
-sleep; playing again resumes from the same position. The chip beside the waveform or seek bar
+sleep; playing again resumes from the same position. The chip beside the seek bar, which
+takes the picture's place while a voice message plays or is paused,
 cycles the playback speed between 1x, 1.5x, and 2x. Right-click the
 message for every speed, including 1.25x and 1.75x. The choice is remembered
 for later messages. To give one chat its own speed, right-click the chat in the
@@ -612,7 +615,7 @@ receipts off in your account privacy, the receipt goes only to your own
 devices and the sender is not told. With **Send read receipts** off in
 ZapFast's settings, no played receipt is sent. A voice message you have not
 heard yet shows a dot beside its length; it goes away once you play it here or
-on another device, and the waveform and play button turn the colour of the read
+on another device, and the playing position and the small microphone turn the colour of the read
 ticks. Yours do the same once the other person has played it. When the composer is empty, the send button becomes a
 microphone. The light beside the time turns red, and the time starts, once the
 microphone delivers sound: one the system had put to sleep can take a moment to
@@ -624,6 +627,10 @@ the delete button to discard it. ZapFast raises the volume of quiet recordings.
 Starting a reply before recording includes the quoted message.
 When someone else records a voice message, a microphone replaces the typing dots.
 Their next message ends the dots right away, even when WhatsApp's own "stopped typing" update is lost, including while history is still syncing; a message that arrives late leaves a newer typing state alone.
+A message you send or receive at the end of the open chat slides up into place.
+
+In the chat list, in replies and in search results, a photo, video, voice message,
+sticker or other attachment has its icon in front of its words.
 A voice message or audio file whose download fails says why in its player and
 retries when clicked, and the message keeps its width.
 

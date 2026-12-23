@@ -1844,14 +1844,24 @@ fn hit_row(app: &mut App, ui: &mut egui::Ui, hit: &Message) {
             who.paint(ui, pos2(x, line_y), palette.dim);
             x += who.size().x;
         }
+        let summary = hit.content.summary();
+        let marked = widgets::marked_summary(app.locale, &summary, hit.content.labelled());
+        let icon = marked.as_ref().map(|(icon, _)| (*icon, pos2(x, line_y)));
+        if icon.is_some() {
+            x += widgets::SUMMARY_ICON_ROOM;
+        }
+        let shown = marked.map_or_else(|| hit.summary_in(app.locale), |(_, words)| words.into());
         let words = widgets::line(
             ui,
-            &app.preview_line(&hit.summary_in(app.locale), hit),
+            &app.preview_line(&shown, hit),
             theme::regular(13.0),
             palette.dim,
             (right - x).max(0.0),
             1,
         );
+        if let Some((icon, at)) = icon {
+            widgets::paint_summary_icon(ui, icon, at, words.size().y, palette.dim);
+        }
         words.paint(ui, pos2(x, line_y), palette.dim);
     }
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -2151,8 +2161,13 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
             // The row runs the message's lines together, as WhatsApp and
             // Telegram do, so a short first line reads on to an ellipsis
             // instead of looking like the whole message.
-            let text =
-                crate::markup::plain(&app.resolve_mention_tokens(&last.full_in(app.locale)), &[]);
+            let marked = widgets::marked_summary(app.locale, &last.full, last.labelled);
+            let icon = marked.as_ref().map(|(icon, _)| (*icon, pos2(x, line_y)));
+            if icon.is_some() {
+                x += widgets::SUMMARY_ICON_ROOM;
+            }
+            let shown = marked.map_or_else(|| last.full_in(app.locale), |(_, words)| words);
+            let text = crate::markup::plain(&app.resolve_mention_tokens(&shown), &[]);
             let words = widgets::line(
                 ui,
                 &text.split_whitespace().collect::<Vec<_>>().join(" "),
@@ -2161,6 +2176,16 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                 (badge_right - x).max(0.0),
                 1,
             );
+            if let Some((icon, at)) = icon {
+                // A heard voice message's microphone turns, as its bubble's does.
+                let heard = icon == Icon::Mic && last.status == crate::model::Delivery::Played;
+                let color = if heard {
+                    palette.heard()
+                } else {
+                    preview_color
+                };
+                widgets::paint_summary_icon(ui, icon, at, words.size().y, color);
+            }
             // Offer the whole message when the row cut it short or ran its
             // lines together.
             if words.galley.elided || last.full.trim_end() != last.summary {

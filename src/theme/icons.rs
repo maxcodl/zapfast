@@ -337,7 +337,7 @@ mod tests {
                 let (x, y) = ((ink[0] + ink[2]) / 2.0, (ink[1] + ink[3]) / 2.0);
                 // Pointed shapes look centred a little off their middle.
                 let slack = match icon {
-                    Icon::Play | Icon::Send => 2.5,
+                    Icon::Play | Icon::PlayFill | Icon::Send => 2.5,
                     _ => 0.75,
                 };
                 assert!(

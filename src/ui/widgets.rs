@@ -353,6 +353,13 @@ pub fn scaled_image(ui: &Ui, path: &Path, size: Vec2) -> egui::Image<'static> {
     egui::Image::new(uri)
 }
 
+/// [`scaled_image`] for a file known to be a still picture, WebP included.
+pub fn scaled_still(ui: &Ui, path: &Path, size: Vec2) -> egui::Image<'static> {
+    let uri = crate::bounded_image::scaled_still_uri(path, size, ui.ctx().pixels_per_point());
+    crate::image_cache::touch(ui.ctx(), &uri);
+    egui::Image::new(uri)
+}
+
 /// Round profile picture, or id-colored initials when no picture is available.
 pub fn avatar(
     ui: &mut Ui,
@@ -484,6 +491,58 @@ pub fn paint_disappearing_badge(ui: &Ui, palette: &Palette, avatar: Rect) {
 pub fn ticks(ui: &Ui, palette: &Palette, rect: Rect, status: Delivery) {
     ticks_in(ui, palette, rect, status, palette.secondary);
 }
+
+/// The icon and words of a one-line preview, when `summary`, in English,
+/// starts with a content label rather than being the message's own text.
+pub fn marked_summary(
+    locale: crate::i18n::Locale,
+    summary: &str,
+    labelled: bool,
+) -> Option<(Icon, std::borrow::Cow<'_, str>)> {
+    if !labelled {
+        return None;
+    }
+    let (label, words) = crate::model::iconic_summary(locale, summary)?;
+    Some((summary_icon(label)?, words))
+}
+
+/// Paints a [`marked_summary`]'s icon before a line of `height` whose words
+/// start [`SUMMARY_ICON_ROOM`] past `at`.
+pub fn paint_summary_icon(ui: &Ui, icon: Icon, at: egui::Pos2, height: f32, color: Color32) {
+    let place = Rect::from_min_size(at, vec2(SUMMARY_ICON, height));
+    theme::paint_icon(ui, icon, place, SUMMARY_ICON, color);
+}
+
+/// The icon that stands for a content label in one-line previews.
+fn summary_icon(label: &str) -> Option<Icon> {
+    Some(match label {
+        "Photo" => Icon::Image,
+        "Video" | "Video message" | "Video call" => Icon::Video,
+        "GIF" => Icon::Gif,
+        "Voice message" => Icon::Mic,
+        "Audio" => Icon::Music,
+        "Document" => Icon::FileText,
+        "Sticker" | "Sticker pack" => Icon::Sticker,
+        "Location" | "Live location" | "Live location ended" => Icon::MapPin,
+        "Contact" => Icon::User,
+        "Poll" => Icon::ListChecks,
+        "This message was deleted" => Icon::Deleted,
+        "View once photo"
+        | "View once video"
+        | "View once voice message"
+        | "View once audio"
+        | "View once message" => Icon::ViewOnce,
+        "Message on your phone" => Icon::Smartphone,
+        "Missed voice call" | "Missed video call" => Icon::PhoneMissed,
+        "Voice call" => Icon::Phone,
+        "Unsupported message" => Icon::CircleAlert,
+        _ => return None,
+    })
+}
+
+/// Side of a [`summary_icon`] in a preview line, and the room it takes there.
+const SUMMARY_ICON: f32 = 15.0;
+pub const SUMMARY_ICON_ROOM: f32 = 19.0;
 
 /// Status ticks with `plain` for the states that are not read or failed,
 /// for ticks drawn over a picture.

@@ -2171,7 +2171,7 @@ fn probe_motion(path: &Path) -> Option<bool> {
 }
 
 fn sticker_picture(ui: &egui::Ui, path: &Path, rect: Rect) {
-    widgets::file_image(ui, path)
+    widgets::scaled_still(ui, path, rect.size())
         .fit_to_exact_size(rect.size())
         .paint_at(ui, rect);
 }

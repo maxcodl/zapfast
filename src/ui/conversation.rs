@@ -2933,7 +2933,13 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
     } else {
         app.display_name_or(&quoted.sender, quoted.sender_name.as_deref())
     };
-    let summary = markup::plain(&quoted.summary_in(app.locale), &app.mention_list(quoted));
+    let summary = quoted.content.summary();
+    let marked = widgets::marked_summary(app.locale, &summary, quoted.content.labelled());
+    let (icon, shown) = match marked {
+        Some((icon, words)) => (Some(icon), words.into_owned()),
+        None => (None, quoted.summary_in(app.locale)),
+    };
+    let summary = markup::plain(&shown, &app.mention_list(quoted));
     let strip = widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
         ui.set_width(ui.available_width().max(0.0));
         ui.horizontal(|ui| {
@@ -2948,7 +2954,20 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
                     theme::semibold(12.5),
                     palette.accent,
                 );
-                widgets::rich_text(ui, &summary, theme::regular(12.5), palette.secondary);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let at = ui.cursor().min;
+                    if icon.is_some() {
+                        ui.add_space(widgets::SUMMARY_ICON_ROOM);
+                    }
+                    let words =
+                        widgets::rich_text(ui, &summary, theme::regular(12.5), palette.secondary);
+                    if let Some(icon) = icon {
+                        let at = pos2(at.x, words.rect.top());
+                        let height = words.rect.height();
+                        widgets::paint_summary_icon(ui, icon, at, height, palette.secondary);
+                    }
+                });
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if theme::icon_button(
@@ -3124,6 +3143,8 @@ struct View<'a> {
     voice_speed: f32,
     video: &'a crate::video::Player,
     copy_rows: Option<&'a std::sync::Mutex<Vec<crate::transcript::Row>>>,
+    /// The size of the HD copy this chat's photos and videos have, by message.
+    hd_copies: Option<&'a HashMap<String, u64>>,
     /// How far this chat's downloading attachments have got, by message.
     download_progress: Option<&'a HashMap<String, u8>>,
 }
@@ -3136,6 +3157,61 @@ impl View<'_> {
             deleted_text: self.deleted_text,
         }
     }
+}
+
+/// The size of the HD file a photo or video not downloaded yet would bring:
+/// its HD copy's, or its own when it was sent large to begin with.
+fn hd_size(view: &View<'_>, message: &Message, media: &Media) -> Option<u64> {
+    // Past what WhatsApp sends in standard quality.
+    let large = match message.content {
+        Content::Image { .. } => 2048,
+        Content::Video { note: false, .. } => 1279,
+        _ => return None,
+    };
+    if media.path.is_some() {
+        return None;
+    }
+    view.hd_copies
+        .and_then(|copies| copies.get(&message.id).copied())
+        .or_else(|| (media.width.max(media.height) > Some(large)).then_some(media.size))
+}
+
+/// Marks a photo or video that will download in HD, in its top left corner.
+fn hd_badge(ui: &egui::Ui, view: &View<'_>, message: &Message, media: &Media, picture: Rect) {
+    if hd_size(view, message, media).is_none() {
+        return;
+    }
+    // A motion photo's play button has the corner, and the mark sits level
+    // with it.
+    let motion = matches!(
+        message.content,
+        Content::Image {
+            motion: Some(_),
+            ..
+        }
+    );
+    let at = picture.min
+        + if motion {
+            vec2(40.0, 11.0)
+        } else {
+            vec2(8.0, 8.0)
+        };
+    let badge = Rect::from_min_size(at, vec2(26.0, 18.0));
+    ui.painter()
+        .rect_filled(badge, 5.0, Color32::from_black_alpha(140));
+    ui.painter().text(
+        badge.center(),
+        Align2::CENTER_CENTER,
+        "HD",
+        theme::semibold(11.0),
+        Color32::WHITE,
+    );
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            bubble_id(&view.chat.id, &message.id).with("hd-badge"),
+            badge,
+        );
+    });
 }
 
 /// How far `message`'s attachment download has got, once the worker has said.
@@ -3603,6 +3679,14 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         // A typing participant may not have a visible message.
         senders.extend(typing.iter().map(|(id, _, _)| id.clone()));
     }
+    // A voice message carries its sender's picture in every chat, ours too.
+    senders.extend(
+        conversation
+            .messages
+            .iter()
+            .filter(|message| is_voice_note(message))
+            .map(|message| voice_sender(chat, app.me.as_deref(), message).to_owned()),
+    );
     // Reaction-only participants and our own picture appear in the popup in
     // direct chats too, where message-sender avatars are not drawn.
     senders.extend(
@@ -3688,6 +3772,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         // text-selection annotator reinterpret them as drawn body text.
         copy_rows: (!app.selection.as_ref().is_some_and(|(id, _)| *id == chat.id))
             .then_some(app.copy_rows.as_ref()),
+        hd_copies: app.hd_copies.get(&chat.id),
         download_progress: app.download_progress.get(&chat.id),
     };
     let mut actions = Vec::new();
@@ -3923,6 +4008,8 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                 .data(|data| data.get_temp::<f32>(text_selection_id.with("painted-offset")))
         })
         .flatten();
+    // The layer, the shapes and the view of the rows drawn this frame.
+    let mut sliding = None;
     let scroll = egui::ScrollArea::vertical();
     // Rows above the view that changed height last pass moved it here.
     let scroll = match super::widgets::take_scroll_offset(ui.ctx(), scroll_id) {
@@ -3996,6 +4083,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                     ui.ctx().request_repaint();
                 }
             }
+            let first_shape = ui.painter().add(egui::Shape::Noop);
             // A chat shorter than the view sits at its bottom, next to the
             // composer, as on WhatsApp: the space above it is what the
             // messages left free last frame.
@@ -4810,6 +4898,8 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                     .data_mut(|data| data.insert_temp(natural_id, measured));
                 ui.ctx().request_repaint();
             }
+            let last_shape = ui.painter().add(egui::Shape::Noop);
+            sliding = Some((ui.layer_id(), first_shape.0..last_shape.0, viewport));
             if background.clicked() {
                 actions.push(Action::FocusComposer);
             }
@@ -4870,6 +4960,21 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     sticky_date(ui, &palette, app.locale, chat, &output, visible_day);
     let at_bottom = output.state.clamped_offset().y + output.inner_rect.height()
         >= output.content_size.y - 24.0;
+    if let Some((layer, shapes, viewport)) = sliding {
+        let shift = arrival_shift(ui, chat, &conversation.messages, at_bottom, viewport);
+        if shift > 0.0 {
+            slide_shapes(ui.ctx(), layer, shapes, viewport, shift);
+            let slide = Slide {
+                frame: ui.ctx().cumulative_frame_nr(),
+                layer,
+                view: viewport,
+                shift,
+            };
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(Slide::id(), slide));
+            ui.ctx().request_repaint();
+        }
+    }
     ui.ctx().data_mut(|data| {
         data.insert_temp(
             scroll_metrics_id(&chat.id),
@@ -5883,6 +5988,22 @@ impl egui::plugin::Plugin for SelectionLeash {
         for index in gone.into_iter().rev() {
             input.events.remove(index);
         }
+        // Rows sliding in are drawn below where they are laid out: point at
+        // the row under the pointer as it was drawn.
+        let slide = ctx
+            .data(|data| data.get_temp::<Slide>(Slide::id()))
+            .filter(|slide| slide.frame + 1 >= ctx.cumulative_frame_nr());
+        if let Some(slide) = slide {
+            for event in &mut input.events {
+                if let egui::Event::PointerMoved(pos) | egui::Event::PointerButton { pos, .. } =
+                    event
+                    && slide.view.contains(*pos)
+                    && ctx.layer_id_at(*pos) == Some(slide.layer)
+                {
+                    pos.y = (pos.y - slide.shift).max(slide.view.top());
+                }
+            }
+        }
     }
 }
 
@@ -6490,7 +6611,13 @@ fn bubble_frame(
         || (album.is_some() && palette.bubbles != theme::BubbleStyle::Messages);
     let words_inset = if filled { MEDIA_TEXT_INSET } else { 0 };
     let mut margin = bubble_margin(&palette, message, filled);
-    if palette.bubbles == theme::BubbleStyle::WhatsApp && margin == text_margin(&palette) {
+    // Large emoji centre themselves on their line, whatever the text font.
+    let big_emoji = matches!(&message.content, Content::Text { text, .. }
+        if crate::emoji::only_emoji(text).is_some_and(|count| count <= 3));
+    if palette.bubbles == theme::BubbleStyle::WhatsApp
+        && margin == text_margin(&palette)
+        && !big_emoji
+    {
         margin = centred_margin(ui, margin);
     }
     // A box at the very top (a quote, a link's card, a file) sits as far
@@ -6607,7 +6734,7 @@ fn bubble_frame(
                     member,
                     quoted,
                     settled.unwrap_or(cap),
-                    QUOTE_RADIUS,
+                    quote_radius(&view.palette, member),
                     actions,
                 );
             }
@@ -6620,7 +6747,8 @@ fn bubble_frame(
             match settled {
                 Some(width) => {
                     if let Some(quoted) = &message.quoted {
-                        quote_block(ui, view, message, quoted, width, QUOTE_RADIUS, actions);
+                        let radius = quote_radius(&view.palette, message);
+                        quote_block(ui, view, message, quoted, width, radius, actions);
                     }
                     content(ui, view, message, width, reserve, actions)
                 }
@@ -7268,10 +7396,13 @@ fn quote_block(
     let palette = view.palette;
     let mine = quotes_me(view, quoted);
     let who = quoted_sender_name(view, quoted, &crate::i18n::gettext(view.locale, "You"));
-    let summary = markup::plain(
-        &quoted.summary_in(view.locale),
-        &quote_mentions(view, quoted),
-    );
+    let marked =
+        widgets::marked_summary(view.locale, &quoted.summary, quoted.labelled == Some(true));
+    let (icon, shown) = match marked {
+        Some((icon, words)) => (Some(icon), words),
+        None => (None, quoted.summary_in(view.locale)),
+    };
+    let summary = markup::plain(&shown, &quote_mentions(view, quoted));
     // As in WhatsApp, the bar and name take the quoted sender's colour, the
     // one their name has in groups, kept readable on this bubble.
     let bubble = if message.from_me {
@@ -7323,14 +7454,21 @@ fn quote_block(
                     ui.set_min_height(QUOTE_PICTURE - 11.0);
                 }
                 ui.spacing_mut().item_spacing.y = 1.0;
-                for (text, font, color, rows) in [
-                    (&who, theme::semibold(12.5), colours.name, 1),
-                    (&summary, theme::regular(12.5), colours.text, rows),
+                for (text, font, color, rows, icon) in [
+                    (&who, theme::semibold(12.5), colours.name, 1, None),
+                    (&summary, theme::regular(12.5), colours.text, rows, icon),
                 ] {
-                    let line = widgets::line(ui, text, font, color, inner_width.max(1.0), rows);
-                    let (rect, _) = ui.allocate_exact_size(line.size(), Sense::hover());
+                    let indent = icon.map_or(0.0, |_| widgets::SUMMARY_ICON_ROOM);
+                    let room = (inner_width - indent).max(1.0);
+                    let line = widgets::line(ui, text, font, color, room, rows);
+                    let size = line.size() + vec2(indent, 0.0);
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                     if ui.is_rect_visible(rect) {
-                        line.paint(ui, rect.min, color);
+                        if let Some(icon) = icon {
+                            let first = rect.height() / line.galley.rows.len().max(1) as f32;
+                            widgets::paint_summary_icon(ui, icon, rect.min, first, color);
+                        }
+                        line.paint(ui, rect.min + vec2(indent, 0.0), color);
                     }
                 }
             });
@@ -7678,6 +7816,16 @@ fn picture_radius(palette: &Palette, message: &Message) -> f32 {
         10.0
     } else {
         6.0
+    }
+}
+
+/// How round a quote's corners are: concentric with the bubble's where only a
+/// thin edge parts the two, as a picture's are.
+fn quote_radius(palette: &Palette, message: &Message) -> u8 {
+    if fills_bubble(palette, message) {
+        picture_radius(palette, message).round() as u8
+    } else {
+        QUOTE_RADIUS
     }
 }
 
@@ -8409,6 +8557,7 @@ pub(crate) fn list_menu(
         video: &app.video,
         account_receipts_off: app.account_receipts_off,
         copy_rows: Some(app.copy_rows.as_ref()),
+        hd_copies: app.hd_copies.get(&chat.id),
         download_progress: app.download_progress.get(&chat.id),
         selecting: false,
         motion_playing: None,
@@ -9661,9 +9810,15 @@ fn content(
             seconds,
             waveform,
             ..
-        } => voice_player(
-            ui, view, message, media, *seconds, waveform, width, reserve, actions,
-        ),
+        } => {
+            // The picture keeps clear of the quote above it.
+            if message.quoted.is_some() {
+                ui.add_space(2.0);
+            }
+            voice_player(
+                ui, view, message, media, *seconds, waveform, width, reserve, actions,
+            )
+        }
         Content::Document {
             media,
             file_name,
@@ -10553,6 +10708,7 @@ fn album_tile(
                 }
             }
         }
+        hd_badge(ui, view, message, media, rect);
         if not_sent(message) {
             let starred = view.starred.is_some_and(|ids| ids.contains(&message.id));
             let pinned = view.pins.is_some_and(|ids| ids.contains(&message.id));
@@ -11116,7 +11272,15 @@ fn rich_body(
     // only a single line keeps the time beside it; otherwise it gets a row.
     let single = laid.galley.rows.len() == 1 && span.is_none();
     let inline = reserve.filter(|reserve| last_row + 8.0 + reserve <= width && (!rtl || single));
-    let size = laid.galley.size();
+    // Large emoji start where text would and centre on their line, by their
+    // ink rather than the empty room their font leaves around it.
+    let nudge = if laid.big {
+        crate::emoji::ink_offset(&laid.galley)
+    } else {
+        Vec2::ZERO
+    };
+    let size = laid.galley.size() - vec2(nudge.x, 0.0);
+    let last_row = last_row - nudge.x;
     let mut allocation = match inline {
         Some(reserve) => vec2(size.x.max(last_row + 8.0 + reserve), size.y),
         None => size,
@@ -11245,7 +11409,7 @@ fn rich_body(
     let origin = if rtl && inline.is_none() {
         pos2(rect.right() - size.x, rect.top())
     } else {
-        rect.min
+        rect.min - nudge
     };
     if visible || selection_alive {
         markup::paint_selectable(ui, &laid, &response, origin, palette.text, visible);
@@ -11754,9 +11918,9 @@ fn picture(
             return ui.allocate_exact_size(reserved, Sense::hover()).0;
         }
         // A photo decodes at the bubble's largest size, whatever the window's
-        // width, so a resize keeps its texture; a sticker keeps its own.
+        // width, so a resize keeps its texture; a sticker has one size.
         let image = match sticker {
-            Some(_) => widgets::file_image(ui, path),
+            Some(_) => widgets::scaled_still(ui, path, Vec2::splat(STICKER_SIDE)),
             None => widgets::scaled_image(ui, path, vec2(PICTURE_WIDTH, PICTURE_HEIGHT)),
         };
         return match image.load_for_size(ui.ctx(), vec2(max_width, max_height)) {
@@ -11915,7 +12079,7 @@ fn picture(
                     ui.painter().text(
                         rect.center() + vec2(0.0, 34.0),
                         Align2::CENTER_CENTER,
-                        crate::util::bytes(media.size),
+                        crate::util::bytes(hd_size(view, message, media).unwrap_or(media.size)),
                         theme::regular(11.5),
                         Color32::WHITE,
                     );
@@ -11923,6 +12087,7 @@ fn picture(
             }
         }
     }
+    hd_badge(ui, view, message, media, rect);
     let wants = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
@@ -12324,7 +12489,8 @@ fn video(
                     label.push(crate::util::duration(seconds));
                 }
                 if media.path.is_none() {
-                    label.push(crate::util::bytes(media.size));
+                    let size = hd_size(view, message, media).unwrap_or(media.size);
+                    label.push(crate::util::bytes(size));
                 }
                 if !label.is_empty() {
                     let galley = ui.painter().layout_no_wrap(
@@ -12346,6 +12512,7 @@ fn video(
                 }
             }
         }
+        hd_badge(ui, view, message, media, rect);
     }
     let auto = ui.is_rect_visible(rect)
         && media.path.is_none()
@@ -12941,6 +13108,157 @@ fn attachment(
     }
 }
 
+/// How long a new message takes to slide in, in seconds.
+const ARRIVAL_SLIDE: f64 = 0.45;
+/// How long after a message arrives the rows may still move to make room.
+const ARRIVAL_SETTLES: f64 = 0.15;
+/// More messages than this at once, as after a reconnect, do not slide.
+const ARRIVAL_MOST: usize = 3;
+
+/// How the messages on screen were last drawn while sliding.
+#[derive(Clone, Copy, Debug)]
+struct Slide {
+    frame: u64,
+    layer: egui::LayerId,
+    view: Rect,
+    /// How far below their places.
+    shift: f32,
+}
+
+impl Slide {
+    fn id() -> egui::Id {
+        egui::Id::unique("message-slide")
+    }
+}
+
+/// The end of a chat as it was last drawn, and the slide under way there.
+#[derive(Clone, Debug)]
+struct Arrival {
+    frame: u64,
+    time: f64,
+    at_bottom: bool,
+    /// The newest message.
+    newest: String,
+    /// The message whose movement is followed, and where its bubble was.
+    anchor: String,
+    top: f32,
+    arrived: f64,
+    /// How far below their places the rows were when the slide began.
+    from: f32,
+    since: f64,
+}
+
+impl Arrival {
+    /// How far below their places the rows still are.
+    fn shift(&self, time: f64) -> f32 {
+        let left = (1.0 - (time - self.since) / ARRIVAL_SLIDE).clamp(0.0, 1.0) as f32;
+        self.from * left * left * left
+    }
+}
+
+/// How far below their places to draw the rows this frame, so that a message
+/// sent or received at the end of the chat slides up into view with the ones
+/// above it. The layout is already the final one: only the paint is late.
+fn arrival_shift(
+    ui: &egui::Ui,
+    chat: &Chat,
+    messages: &[Message],
+    at_bottom: bool,
+    viewport: Rect,
+) -> f32 {
+    let ctx = ui.ctx();
+    let id = egui::Id::unique(("arrival", &chat.id));
+    let (time, held) = ui.input(|input| (input.time, input.pointer.any_down()));
+    let frame = ctx.cumulative_frame_nr();
+    let top = |message: &str| {
+        ctx.data(|data| data.get_temp::<Rect>(bubble_id(&chat.id, message).with("rect")))
+            .map(|rect| rect.top())
+    };
+    let Some(newest) = messages.last() else {
+        ctx.data_mut(|data| data.remove::<Arrival>(id));
+        return 0.0;
+    };
+    let last = ctx
+        .data(|data| data.get_temp::<Arrival>(id))
+        // The chat was on screen a frame ago, not opened again since.
+        .filter(|last| last.frame + 1 >= frame);
+    let mut now = last.unwrap_or_else(|| Arrival {
+        frame,
+        time,
+        at_bottom,
+        newest: newest.id.clone(),
+        anchor: newest.id.clone(),
+        top: f32::NAN,
+        arrived: f64::NEG_INFINITY,
+        from: 0.0,
+        since: f64::NEG_INFINITY,
+    });
+    if held {
+        // The rows stay where a press found them until it is let go, and what
+        // arrives meanwhile takes its place at once.
+        now.since += time - now.time;
+        now.arrived = f64::NEG_INFINITY;
+        now.newest.clone_from(&newest.id);
+    }
+    if now.newest != newest.id {
+        // Follow the message that was the last one until now.
+        let recent = messages.iter().rev().skip(1).take(ARRIVAL_MOST);
+        if now.at_bottom && recent.clone().any(|message| message.id == now.newest) {
+            if now.anchor != now.newest {
+                now.anchor.clone_from(&now.newest);
+                now.top = f32::NAN;
+            }
+            now.arrived = time;
+        }
+        now.newest.clone_from(&newest.id);
+    }
+    if time - now.arrived > ARRIVAL_SETTLES && now.anchor != now.newest {
+        now.anchor.clone_from(&now.newest);
+        now.top = f32::NAN;
+    }
+    let place = top(&now.anchor);
+    if let Some(place) = place
+        && time - now.arrived <= ARRIVAL_SETTLES
+    {
+        // NaN, a place not known yet, compares false.
+        let moved = now.top - place;
+        if moved > 0.5 && moved < viewport.height() {
+            now.from = now.shift(time) + moved;
+            now.since = time;
+        }
+    }
+    now.top = place.unwrap_or(f32::NAN);
+    now.frame = frame;
+    now.time = time;
+    now.at_bottom = at_bottom;
+    let shift = now.shift(time);
+    if time - now.arrived <= ARRIVAL_SETTLES {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|data| data.insert_temp(id, now));
+    shift
+}
+
+/// Draws the `shapes` of `layer` lower by `shift`, still inside `viewport`.
+fn slide_shapes(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    shapes: std::ops::Range<usize>,
+    viewport: Rect,
+    shift: f32,
+) {
+    let by = vec2(0.0, shift);
+    ctx.graphics_mut(|graphics| {
+        let list = graphics.entry(layer);
+        for index in shapes {
+            list.mutate_shape(egui::layers::ShapeIdx(index), |clipped| {
+                clipped.clip_rect = clipped.clip_rect.translate(by).intersect(viewport);
+                clipped.shape.translate(by);
+            });
+        }
+    });
+}
+
 /// The space above a conversation's messages that keeps a short one at the
 /// bottom of the view: what `natural`, the height the messages took last
 /// frame, leaves of the viewport. Unmeasured, there is none.
@@ -12948,7 +13266,59 @@ fn bottom_filler(viewport: f32, natural: Option<f32>, spacing: f32) -> f32 {
     natural.map_or(0.0, |natural| (viewport - natural - spacing).max(0.0))
 }
 
-/// Draws the in-chat player with a waveform for voice notes or a track and music badge
+fn is_voice_note(message: &Message) -> bool {
+    matches!(
+        message.content,
+        Content::Audio {
+            voice_note: true,
+            ..
+        }
+    )
+}
+
+/// Whose picture a voice message carries.
+fn voice_sender<'a>(chat: &'a Chat, me: Option<&'a str>, message: &'a Message) -> &'a str {
+    if message.from_me {
+        me.unwrap_or(&message.sender)
+    } else if chat.is_group() {
+        &message.sender
+    } else {
+        &chat.id
+    }
+}
+
+/// The sender's picture on a voice message, with a microphone on its edge in
+/// `tint`, which tells whether it was heard.
+fn voice_picture(ui: &egui::Ui, view: &View<'_>, message: &Message, at: Rect, tint: Color32) {
+    let palette = &view.palette;
+    let id = voice_sender(view.chat, view.me, message);
+    let name = (view.names_or)(id, message.sender_name.as_deref());
+    widgets::paint_avatar(
+        ui,
+        palette,
+        at,
+        name.trim_start_matches('~'),
+        id,
+        view.avatars.get(id).and_then(|picture| picture.as_deref()),
+    );
+    let badge = Rect::from_center_size(at.center() + vec2(-17.0, 18.0), Vec2::splat(20.0));
+    let around = if message.from_me {
+        palette.bubble_out
+    } else {
+        palette.bubble_in
+    };
+    ui.painter().circle_filled(badge.center(), 10.0, around);
+    theme::paint_icon(ui, Icon::MicFill, badge, 15.0, tint);
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            bubble_id(&view.chat.id, &message.id).with("voice-picture"),
+            at,
+        );
+    });
+}
+
+/// Draws the in-chat player as WhatsApp does: a plain play button, a waveform
+/// with the sender's picture for voice notes, or a track with a music badge
 /// for audio files. Playback, seeking and speed controls remain shared between both types.
 #[allow(clippy::too_many_arguments)]
 fn voice_player(
@@ -12966,23 +13336,31 @@ fn voice_player(
     let palette = view.palette;
     let status = view.player.status(&message.id);
     let button = 36.0;
-    let bar_height = 30.0;
+    // The sizes are measured on WhatsApp's own voice messages.
+    let line_height = 50.0;
+    let bar_height = 24.0;
     let chip = 44.0;
-    let voice_note = matches!(
-        message.content,
-        Content::Audio {
-            voice_note: true,
-            ..
-        }
-    );
-    // The chip appears with the playable clip; the waveform takes its space
-    // back while the audio is still downloading.
-    let shows_chip = media.path.is_some();
+    // The sender's picture, or an audio file's music badge.
+    let medal = 55.0;
+    let before_button = 3.0;
+    let before_medal = 18.0;
+    let voice_note = is_voice_note(message);
+    // The chip appears with the playable clip. On a voice message it takes
+    // the picture's place while the clip is in the player, as on the phone.
+    let shows_chip = media.path.is_some()
+        && (!voice_note
+            || matches!(status.state, State::Playing | State::Paused)
+            || view.player.preparing_speed(&message.id));
     let wave_width = (width
         - button
         - 10.0
-        - if shows_chip { chip + 10.0 } else { 0.0 }
-        - if voice_note { 0.0 } else { button + 10.0 })
+        - before_button
+        - (medal + before_medal)
+        - if shows_chip && !voice_note {
+            chip + 10.0
+        } else {
+            0.0
+        })
     .max(0.0);
     let bars: Vec<u8> = if !waveform.is_empty() {
         waveform.to_vec()
@@ -12996,15 +13374,16 @@ fn voice_player(
     let heard = voice_note && message.status == Delivery::Played;
     let tint = if heard {
         palette.heard()
+    } else if voice_note && message.from_me {
+        // The accent would be lost on our own bubble, often a shade of it.
+        palette.text
     } else {
         palette.accent
     };
-    let fill = tint.gamma_multiply(0.22);
-    let hover = tint.gamma_multiply(0.38);
+    // No disc behind the play button until the pointer is on it.
+    let hover = tint.gamma_multiply(0.22);
     let waiting = |ui: &mut egui::Ui, fraction: Option<f32>| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(button), Sense::hover());
-        ui.painter()
-            .circle_filled(rect.center(), button / 2.0, fill);
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             ui.centered_and_justified(|ui| {
                 theme::progress(ui, 18.0, fraction, tint);
@@ -13013,14 +13392,16 @@ fn voice_player(
     };
     // Force left-to-right layout at the player's width inside own bubbles.
     let mut duration = None;
+    let mut column = Rect::NOTHING;
     // The play button, waveform and speed chip, which keep their clicks
     // while messages are being selected (#1054).
     let mut controls = Rect::NOTHING;
-    let row = ui.allocate_ui_with_layout(
-        vec2(width.max(0.0), button),
+    ui.allocate_ui_with_layout(
+        vec2(width.max(0.0), line_height),
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
+            ui.add_space(before_button);
             match (&media.path, &media.state) {
                 (None, MediaState::Downloading) => waiting(ui, download_fraction(view, message)),
                 (None, _) => {
@@ -13028,9 +13409,9 @@ fn voice_player(
                         ui,
                         Icon::Download,
                         button,
-                        fill,
+                        Color32::TRANSPARENT,
                         hover,
-                        tint,
+                        palette.text,
                         crate::i18n::gettext(view.locale, "Download").as_ref(),
                     )
                     .clicked()
@@ -13049,10 +13430,17 @@ fn voice_player(
                         let (icon, tooltip) = if status.state == State::Playing {
                             (Icon::Pause, crate::i18n::gettext(view.locale, "Pause"))
                         } else {
-                            (Icon::Play, crate::i18n::gettext(view.locale, "Play"))
+                            (Icon::PlayFill, crate::i18n::gettext(view.locale, "Play"))
                         };
-                        let response =
-                            theme::circle_button(ui, icon, button, fill, hover, tint, &tooltip);
+                        let response = theme::circle_button(
+                            ui,
+                            icon,
+                            button,
+                            Color32::TRANSPARENT,
+                            hover,
+                            palette.text,
+                            &tooltip,
+                        );
                         controls = controls.union(response.rect);
                         if response.clicked() {
                             actions.push(Action::PlayVoice {
@@ -13064,26 +13452,31 @@ fn voice_player(
                 },
             }
             let mut wave_middle = None;
-            ui.vertical(|ui| {
+            let drawn = ui.vertical(|ui| {
                 // The waveform's column may be narrower than the row: an audio
                 // file keeps room for its music badge on the right. A failure
                 // notice as wide as the row would otherwise push the bubble
                 // past its settled card width, out to the right, and the whole
                 // transcript with it.
                 ui.set_width(wave_width.max(0.0));
-                ui.spacing_mut().item_spacing.y = 2.0;
-                let (rect, response) =
-                    ui.allocate_exact_size(vec2(wave_width, bar_height), Sense::click());
+                // As tall as the row the play button is centred in, so the
+                // two share a middle; the bars leave room in it, which the
+                // length moves up into.
+                ui.spacing_mut().item_spacing.y = -5.0;
+                let (line, response) =
+                    ui.allocate_exact_size(vec2(wave_width, line_height), Sense::click());
+                let rect = Rect::from_center_size(line.center(), vec2(wave_width, bar_height));
                 wave_middle = Some(rect.center().y);
-                let pitch = 3.0;
-                let count = (rect.width() / pitch).floor() as usize;
                 let fraction = if status.total > Duration::ZERO {
                     status.position.as_secs_f32() / status.total.as_secs_f32()
                 } else {
                     0.0
                 };
-                let played_until = rect.left() + fraction * rect.width();
-                let quiet = palette.secondary.gamma_multiply(0.7);
+                // How far the playhead travels: its middle stays inside.
+                let ends = if voice_note { 10.0 } else { 6.0 };
+                let travel = (rect.width() - ends * 2.0).max(0.0);
+                let played_until = rect.left() + ends + fraction * travel;
+                let quiet = palette.secondary.gamma_multiply(0.45);
                 let kind = if voice_note {
                     "voice-waveform"
                 } else {
@@ -13102,35 +13495,43 @@ fn voice_player(
                             palette.accent,
                         );
                     }
-                } else if count > 0 {
+                } else {
+                    // The bars start clear of the resting playhead.
+                    let (bar, pitch) = (2.6, 4.3);
+                    let start = rect.left() + ends + 8.0;
+                    let room = rect.right() - ends - start;
+                    let count = ((room - bar) / pitch + 1.0).max(0.0) as usize;
                     for index in 0..count {
-                        let level = f32::from(bars[index * bars.len() / count]) / 100.0;
-                        let height = (2.0 + level * (bar_height - 4.0)).max(2.0);
-                        let x = rect.left() + index as f32 * pitch + 1.0;
-                        // While it plays the colour shows how far it is;
-                        // at rest, whether it was heard.
-                        let coloured = if status.state == State::Idle {
-                            heard
-                        } else {
-                            x <= played_until
-                        };
-                        let colour = if coloured { tint } else { quiet };
-                        ui.painter().rect_filled(
-                            Rect::from_center_size(
-                                egui::pos2(x, rect.center().y),
-                                vec2(2.0, height),
-                            ),
-                            1.0,
-                            colour,
+                        // The loudest of the levels this bar stands for.
+                        let from = index * bars.len() / count;
+                        let to = ((index + 1) * bars.len() / count).max(from + 1);
+                        let level = bars[from..to].iter().copied().max().unwrap_or(0);
+                        // The quietest is a dot: the ends are half circles.
+                        let height = bar + f32::from(level.min(100)) / 100.0 * (bar_height - bar);
+                        let x = start + index as f32 * pitch + bar / 2.0;
+                        let coloured = status.state != State::Idle && x <= played_until;
+                        // Off the pixel grid, where rounding would make some
+                        // bars and gaps wider than others.
+                        ui.painter().add(
+                            egui::epaint::RectShape::filled(
+                                Rect::from_center_size(
+                                    egui::pos2(x, rect.center().y),
+                                    vec2(bar, height),
+                                ),
+                                2.0,
+                                if coloured { tint } else { quiet },
+                            )
+                            .with_round_to_pixels(false),
                         );
                     }
                 }
-                if (!voice_note || matches!(status.state, State::Playing | State::Paused))
-                    && rect.width() >= 10.0
-                {
-                    let knob = played_until.clamp(rect.left() + 5.0, rect.right() - 5.0);
-                    ui.painter()
-                        .circle_filled(egui::pos2(knob, rect.center().y), 5.0, tint);
+                let radius = 6.0;
+                if rect.width() >= radius * 2.0 {
+                    ui.painter().circle_filled(
+                        egui::pos2(played_until, rect.center().y),
+                        radius,
+                        tint,
+                    );
                 }
                 if let Some(path) = &media.path {
                     controls = controls.union(rect);
@@ -13138,8 +13539,8 @@ fn voice_player(
                     if response.clicked()
                         && let Some(pointer) = response.interact_pointer_pos()
                     {
-                        let fraction = if rect.width() > 0.0 {
-                            ((pointer.x - rect.left()) / rect.width()).clamp(0.0, 1.0)
+                        let fraction = if travel > 0.0 {
+                            ((pointer.x - rect.left() - ends) / travel).clamp(0.0, 1.0)
                         } else {
                             0.0
                         };
@@ -13198,14 +13599,25 @@ fn voice_player(
                     });
                 }
             });
-            if !voice_note {
-                let (slot, response) = ui.allocate_exact_size(Vec2::splat(button), Sense::hover());
+            column = drawn.response.rect;
+            ui.add_space(before_medal - 10.0);
+            // Level with the middle of the whole player, not the waveform.
+            if voice_note && !shows_chip {
+                let (slot, _) = ui.allocate_exact_size(vec2(medal, button), Sense::hover());
                 let at = Rect::from_center_size(
-                    pos2(slot.center().x, wave_middle.unwrap_or(slot.center().y)),
-                    Vec2::splat(button),
+                    pos2(slot.center().x, column.center().y),
+                    Vec2::splat(medal),
                 );
-                ui.painter().circle_filled(at.center(), button / 2.0, fill);
-                theme::paint_icon(ui, Icon::Music, at, 20.0, palette.accent);
+                voice_picture(ui, view, message, at, tint);
+            } else if !voice_note {
+                let (slot, response) = ui.allocate_exact_size(vec2(medal, button), Sense::hover());
+                let at = Rect::from_center_size(
+                    pos2(slot.center().x, column.center().y),
+                    Vec2::splat(medal),
+                );
+                ui.painter()
+                    .circle_filled(at.center(), medal / 2.0, tint.gamma_multiply(0.22));
+                theme::paint_icon(ui, Icon::Music, at, 24.0, palette.accent);
                 let label = crate::i18n::gettext(view.locale, "Audio");
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::Label, true, label.as_ref())
@@ -13224,7 +13636,8 @@ fn voice_player(
                 // Reserve the chip's place in the row, then draw it level
                 // with the middle of the waveform rather than the whole row.
                 let size = vec2(chip, 20.0);
-                let (slot, _) = ui.allocate_exact_size(size, Sense::hover());
+                let room = if voice_note { medal } else { chip };
+                let (slot, _) = ui.allocate_exact_size(vec2(room, 20.0), Sense::hover());
                 let at = Rect::from_center_size(
                     egui::pos2(slot.center().x, wave_middle.unwrap_or(slot.center().y)),
                     size,
@@ -13277,15 +13690,18 @@ fn voice_player(
             message: message.id.clone(),
         });
     }
-    // The time and ticks share the duration's line, as on the phone. A long
-    // error leaves them no room, so they keep a line of their own.
-    let right = row.response.rect.right();
+    // The time and ticks share the duration's line, as on the phone, and end
+    // where the waveform does. A long error leaves them no room, so they keep
+    // a line of their own.
+    let right = column.right();
     duration
         .filter(|duration| duration.right() + 8.0 + reserve <= right)
         .map(|duration| {
+            // The time's smaller type stands a point lower in its row.
+            let middle = duration.center().y - 1.0;
             Rect::from_min_max(
-                pos2(right - reserve, duration.center().y - 7.5),
-                pos2(right, duration.center().y + 7.5),
+                pos2(right - reserve, middle - 7.5),
+                pos2(right, middle + 7.5),
             )
         })
 }
@@ -15242,6 +15658,7 @@ END:VCARD"
             video: &app.video,
             account_receipts_off: false,
             copy_rows: Some(app.copy_rows.as_ref()),
+            hd_copies: None,
             download_progress: None,
             selecting: false,
             motion_playing: None,
@@ -15837,6 +16254,12 @@ mod reaction_tests {
         // WhatsApp's bubbles keep their frame around every picture.
         assert!(!bare_picture(&Palette::dark(), &photo(None)));
         assert_eq!(picture_radius(&Palette::dark(), &photo(None)), 10.0);
+        // A quote above it follows the bubble's corner too, dial included.
+        assert_eq!(quote_radius(&Palette::dark(), &photo(None)), 10);
+        let mut rounder = Palette::dark();
+        rounder.shape.roundness = 200;
+        assert_eq!(quote_radius(&rounder, &photo(None)), 23);
+        assert_eq!(quote_radius(&messages, &photo(None)), QUOTE_RADIUS);
         // A caption, a quote or the forwarded label keep the bubble.
         assert!(!bare_picture(&messages, &photo(Some("Look"))));
         let mut forwarded = photo(None);

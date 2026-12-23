@@ -1993,19 +1993,9 @@ pub fn unsupported_kind(locale: crate::i18n::Locale, what: &str) -> std::borrow:
 /// which is said in the language too. A summary of text must not come here: a
 /// message that reads "Location: home" is the sender's words.
 pub fn localized_summary(locale: crate::i18n::Locale, summary: &str) -> std::borrow::Cow<'_, str> {
-    // The longest label that fits, so "Video message" is not read as "Video".
-    let label = SUMMARY_LABELS
-        .into_iter()
-        .filter(|label| {
-            summary.strip_prefix(label).is_some_and(|rest| {
-                rest.is_empty() || rest.starts_with(": ") || rest.starts_with(" (")
-            })
-        })
-        .max_by_key(|label| label.len());
-    let Some(label) = label else {
+    let Some((label, rest)) = split_label(summary) else {
         return std::borrow::Cow::Borrowed(summary);
     };
-    let rest = &summary[label.len()..];
     let translated = summary_label(locale, label);
     // The kind of an unsupported message is the worker's word, as its label
     // is, so a stored preview or quote says it in the language too.
@@ -2024,6 +2014,35 @@ pub fn localized_summary(locale: crate::i18n::Locale, summary: &str) -> std::bor
         None => rest.to_owned(),
     };
     std::borrow::Cow::Owned(format!("{translated}{rest}"))
+}
+
+/// The content label `summary` starts with, and what follows it.
+fn split_label(summary: &str) -> Option<(&'static str, &str)> {
+    // The longest label that fits, so "Video message" is not read as "Video".
+    let label = SUMMARY_LABELS
+        .into_iter()
+        .filter(|label| {
+            summary.strip_prefix(label).is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with(": ") || rest.starts_with(" (")
+            })
+        })
+        .max_by_key(|label| label.len())?;
+    Some((label, &summary[label.len()..]))
+}
+
+/// A labelled `summary` for a line that shows an icon for its label: the
+/// label in English, to choose the icon by, and the words beside it. A
+/// caption, a file name or a question stands alone, as in WhatsApp.
+pub fn iconic_summary(
+    locale: crate::i18n::Locale,
+    summary: &str,
+) -> Option<(&'static str, std::borrow::Cow<'_, str>)> {
+    let (label, rest) = split_label(summary)?;
+    let words = match rest.strip_prefix(": ") {
+        Some(rest) if !rest.trim().is_empty() => std::borrow::Cow::Borrowed(rest),
+        _ => localized_summary(locale, summary),
+    };
+    Some((label, words))
 }
 
 /// `label: caption` with the caption whole, for a row that wraps it.
@@ -4743,6 +4762,30 @@ mod tests {
             unsupported_kind(Locale::Spanish, "group invite")
         );
         assert_eq!(placeholder.summary_in(Locale::Spanish), said);
+    }
+
+    /// A line with an icon drops the label only where words follow it.
+    #[test]
+    fn an_iconic_summary_keeps_the_words_after_its_label() {
+        use crate::i18n::Locale;
+        let english = |summary: &str| {
+            iconic_summary(Locale::English, summary)
+                .map(|(label, words)| (label, words.into_owned()))
+        };
+        for (summary, label, words) in [
+            ("Sticker", "Sticker", "Sticker"),
+            ("Photo: The pier", "Photo", "The pier"),
+            (
+                "Voice message (0:42)",
+                "Voice message",
+                "Voice message (0:42)",
+            ),
+            ("Video message", "Video message", "Video message"),
+            ("Document: ", "Document", "Document: "),
+        ] {
+            assert_eq!(english(summary), Some((label, words.to_owned())));
+        }
+        assert_eq!(english("Photography"), None);
     }
 
     /// A stored preview or quote of an unsupported message says the kind in

@@ -5252,6 +5252,9 @@ impl App {
                 message,
                 result,
             } => self.handle_media(&chat, &message, card, result),
+            Event::HdCopies { chat, sizes } => {
+                self.hd_copies.entry(chat).or_default().extend(sizes);
+            }
             Event::DownloadProgress {
                 chat,
                 message,

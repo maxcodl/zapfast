@@ -1059,6 +1059,7 @@ fastframe_icons::icons! {
         Maximize => lucide "maximize-2",
         MessageCircle => "message-circle",
         Mic => lucide "mic",
+        MicFill => "mic-fill",
         MicOff => "mic-off",
         Minimize => lucide "minimize-2",
         Minus => lucide "minus",
@@ -1078,6 +1079,7 @@ fastframe_icons::icons! {
         Pin => lucide "pin",
         PinOff => lucide "pin-off",
         Play => lucide "play",
+        PlayFill => "play-fill",
         Plus => lucide "plus",
         QrCode => "qr-code",
         Refresh => lucide "refresh-cw",
@@ -1185,6 +1187,36 @@ pub fn icon_button(
 /// A [`circle_button`]'s icon, as a share of its diameter.
 pub const CIRCLE_ICON: f32 = 0.46;
 
+/// [`circle_button`]'s look: its icon on a disc. The disc is a circle, not
+/// the button's own rectangle rounded all the way: at a fractional zoom that
+/// one's corners meet a rounding error apart, which epaint's check for
+/// doubled points misses, and see-through fills showed the seam as thin
+/// diagonal lines across the disc.
+struct Disc {
+    fill: Color32,
+    hover: Color32,
+    icon: Color32,
+}
+
+impl fastframe_ui::ButtonStyle for Disc {
+    fn paint(&self, ui: &egui::Ui, button: &fastframe_ui::ButtonConfiguration<'_>) {
+        let state = button.state;
+        let fill = if state.enabled && (state.hovered || state.pressed) {
+            self.hover
+        } else {
+            self.fill
+        };
+        let opacity = if state.enabled { 1.0 } else { 0.5 };
+        button.painter().circle_filled(
+            button.rect.center(),
+            button.rect.height() / 2.0,
+            fill.gamma_multiply(opacity),
+        );
+        button.paint_content(ui, self.icon.gamma_multiply(opacity), false);
+        button.paint_focus_ring(button.tokens(), button.corner_radius);
+    }
+}
+
 /// Round filled icon button: fastframe-ui's button in its own colours,
 /// as round as it is tall, named for screen readers by its tooltip.
 pub fn circle_button(
@@ -1197,15 +1229,15 @@ pub fn circle_button(
     tooltip: &str,
 ) -> Response {
     let icon_size = diameter * CIRCLE_ICON;
+    let style = Disc {
+        fill,
+        hover: fill_hover,
+        icon: icon_color,
+    };
     let button = fastframe_ui::Button::icon_only(icon.image(icon_color, icon_size))
+        .style(&style)
         .height(diameter)
         .icon_size(icon_size)
-        .colors(fastframe_ui::ButtonColors {
-            background: fill,
-            foreground: icon_color,
-            hover_background: fill_hover,
-            hover_foreground: icon_color,
-        })
         .accessibility_label(tooltip);
     let response = pressable(ui, |ui| ui.add(button));
     reveal_focus(&response);

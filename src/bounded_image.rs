@@ -250,6 +250,13 @@ pub fn scaled_uri(path: &std::path::Path, size: egui::Vec2, pixels_per_point: f3
     if keep {
         return file;
     }
+    scaled_still_uri(path, size, pixels_per_point)
+}
+
+/// [`scaled_uri`] for a file known to be a still picture, a WebP included:
+/// a sticker is a megabyte of pixels decoded whole, and a tile shows a tenth.
+pub fn scaled_still_uri(path: &std::path::Path, size: egui::Vec2, pixels_per_point: f32) -> String {
+    let file = crate::util::image_uri(path);
     let side = |points: f32| {
         let pixels = (points * pixels_per_point).ceil().clamp(1.0, 65_536.0) as u32;
         pixels.div_ceil(SCALE_STEP) * SCALE_STEP
@@ -791,6 +798,13 @@ impl ImageLoader for FittedImageLoader {
                     move || Ok(fit(&image, side)),
                 );
                 return Ok(ImagePoll::Pending { size: None });
+            }
+            if let Ok(ImagePoll::Ready { image }) = &result {
+                // egui_extras' loaders do not report what they decode. They
+                // hand out a file's frames one by one, each kept as drawn.
+                let (file, frame) = egui::decode_animated_image_uri(uri).unwrap_or((uri, 0));
+                let bytes = std::mem::size_of_val(image.pixels()) * (frame + 1);
+                crate::image_cache::sized_at_least(ctx, file, bytes);
             }
             match result {
                 Err(LoadError::NotSupported) => {}
@@ -1417,6 +1431,27 @@ mod tests {
             ctx.try_load_bytes(&file).is_err(),
             "the file's bytes are not kept once read"
         );
+    }
+
+    #[test]
+    fn a_still_webp_decodes_at_the_size_of_its_tile() {
+        let ctx = egui::Context::default();
+        let loader = BoundedImageLoader::default();
+        let path = std::path::Path::new("/media/sticker.webp");
+        let mut webp = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(512, 512)
+            .write_to(&mut webp, ImageFormat::WebP)
+            .expect("encodes");
+        ctx.include_bytes(crate::util::image_uri(path), webp.into_inner());
+        let uri = scaled_still_uri(path, egui::vec2(60.0, 60.0), 1.0);
+        match resolve(&loader, &ctx, &uri) {
+            Ok(ImagePoll::Ready { image }) => {
+                assert_eq!(image.resolution(), [64, 64]);
+                assert_eq!(image.source_size(), egui::vec2(512.0, 512.0));
+            }
+            Ok(ImagePoll::Pending { .. }) => panic!("the sticker timed out decoding"),
+            Err(err) => panic!("the sticker should decode, got error: {err}"),
+        }
     }
 
     #[test]

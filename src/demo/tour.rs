@@ -1684,7 +1684,17 @@ mod tests {
             for _ in 0..3 {
                 frame(&mut app, &mut tour, &ctx, Vec::new());
             }
+            // Pressed once in view while the new poll still slides in: the
+            // option drawn under the pointer is the one that is picked.
+            for _ in 0..9 {
+                frame(&mut app, &mut tour, &ctx, Vec::new());
+            }
+            let pressed = tour.labels["Pizza"].y;
             click(&mut app, &mut tour, &ctx, "Pizza");
+            for _ in 0..30 {
+                frame(&mut app, &mut tour, &ctx, Vec::new());
+            }
+            assert!(tour.labels["Pizza"].y < pressed - 5.0, "it was moving");
             click(&mut app, &mut tour, &ctx, "Pasta");
             let Content::Poll { state, .. } =
                 &app.conversations[&chat].messages.last().unwrap().content

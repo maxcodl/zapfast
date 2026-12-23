@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex};
 const BUDGET: usize = 48 * 1024 * 1024;
 
 /// What an image counts against [`BUDGET`] until its decoder reports its size
-/// ([`sized`]): one still loading, or one decoded by egui_extras' own loaders
-/// (GIF, WebP, SVG). 96 such images fill the budget.
+/// ([`sized`], [`sized_at_least`]): one still loading. 96 such images fill
+/// the budget.
 const UNSIZED: usize = BUDGET / 96;
 
 /// Decoded profile pictures kept resident, in bytes, apart from [`BUDGET`]:
@@ -128,6 +128,16 @@ pub fn sized(ctx: &egui::Context, uri: &str, bytes: usize) {
     let mut entries = registry.0.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(entry) = entries.get_mut(uri) {
         entry.bytes = Some(bytes);
+    }
+}
+
+/// [`sized`] for a file whose frames arrive one at a time: the most reported
+/// counts.
+pub fn sized_at_least(ctx: &egui::Context, uri: &str, bytes: usize) {
+    let registry = registry(ctx);
+    let mut entries = registry.0.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(entry) = entries.get_mut(uri) {
+        entry.bytes = entry.bytes.max(Some(bytes));
     }
 }
 

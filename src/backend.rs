@@ -1657,6 +1657,11 @@ pub enum Event {
         message: String,
         result: Result<PathBuf, String>,
     },
+    /// Photos and videos with an HD copy to download, and its size in bytes.
+    HdCopies {
+        chat: ChatId,
+        sizes: Vec<(String, u64)>,
+    },
     /// How far an attachment download has got, for its ring.
     DownloadProgress {
         chat: ChatId,
@@ -2158,6 +2163,12 @@ impl Backend {
     #[cfg(any(test, feature = "demo"))]
     pub(crate) fn attach_demo_window(&self, ctx: &egui::Context) {
         self.demo_waker.attach(ctx);
+    }
+
+    /// Wakes the demo's window for events a sample sends later.
+    #[cfg(any(test, feature = "demo"))]
+    pub(crate) fn demo_waker(&self) -> Waker {
+        self.demo_waker.clone()
     }
 
     /// Captures real UI commands for an offline demo's local responder.

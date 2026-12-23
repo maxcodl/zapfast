@@ -116,6 +116,9 @@ const THUMBNAIL_SIDE: u32 = 96;
 const PROFILE_PICTURE_SIDE: u32 = 640;
 /// Sticker download batch size for the picker.
 const STICKER_FETCH_LIMIT: usize = 40;
+/// Failed chat stickers after which the picker stops asking for the session:
+/// the old ones are mostly gone from the servers, and Recent shows few of them.
+const STICKER_GIVE_UP: usize = 100;
 /// Picker stickers that arrive between two refreshes of its shelves while
 /// more are still on their way. The backlog is paced, two at a time and
 /// slower after a rate limit, so waiting for all of it left the shelves
@@ -1482,6 +1485,7 @@ pub async fn run(
         sticker_pace: Default::default(),
         sticker_failed: HashSet::new(),
         sticker_download_failed: HashSet::new(),
+        sticker_backlog: None,
         sticker_resume: false,
         sticker_clicked: HashSet::new(),
         background_waiting: VecDeque::new(),
@@ -2157,6 +2161,9 @@ struct Worker {
     /// Chat stickers whose picker download failed this session, not asked
     /// again.
     sticker_download_failed: HashSet<(ChatId, String)>,
+    /// Chat stickers left to fetch for the picker, newest first, listed once
+    /// each time it opens: listing them reads every sticker ever sent.
+    sticker_backlog: Option<VecDeque<(ChatId, String)>>,
     /// The server paused picker downloads with some left to fetch; the tick
     /// fetches them once the pause is over.
     sticker_resume: bool,
@@ -2522,6 +2529,7 @@ impl Worker {
                     | Event::ChatHits { .. }
                     | Event::ChatUpdated(_)
                     | Event::Messages { .. }
+                    | Event::HdCopies { .. }
                     | Event::MessageUpdated(_)
                     | Event::Incoming { .. }
                     | Event::Contacts(_)
@@ -2543,8 +2551,48 @@ impl Worker {
         {
             return;
         }
+        // Ahead of the messages, so they are drawn with their HD mark at once.
+        let messages = match &event {
+            Event::Messages { messages, .. } => messages.as_slice(),
+            Event::Incoming { message, .. } | Event::MessageUpdated(message) => {
+                std::slice::from_ref(&**message)
+            }
+            _ => &[],
+        };
+        if let Some(first) = messages.first() {
+            let sizes: Vec<_> = messages
+                .iter()
+                .filter_map(|message| Some((message.id.clone(), self.hd_size(message)?)))
+                .collect();
+            if !sizes.is_empty() {
+                let _ = self.events.send(Event::HdCopies {
+                    chat: first.chat.clone(),
+                    sizes,
+                });
+            }
+        }
         let _ = self.events.send(event);
         self.waker.wake();
+    }
+
+    /// The size of the HD copy waiting for a photo or video not downloaded
+    /// yet.
+    fn hd_size(&self, message: &Message) -> Option<u64> {
+        if message.content.media()?.path.is_some() {
+            return None;
+        }
+        let photo = match &message.content {
+            Content::Image { .. } => true,
+            Content::Video { .. } => false,
+            _ => return None,
+        };
+        let raw = self.archive.hd_copy(&message.chat, &message.id).ok()??;
+        let copy = wa::Message::decode_from_slice(&raw).ok()?;
+        if photo {
+            copy.image_message.as_option()?.file_length
+        } else {
+            copy.video_message.as_option()?.file_length
+        }
     }
 
     /// Syncs a chat setting to the phone without blocking the worker.
@@ -5561,6 +5609,7 @@ impl Worker {
         self.shutdown_call().await;
         self.edits.clear();
         self.sticker_download_failed.clear();
+        self.sticker_backlog = None;
         self.sticker_clicked.clear();
         self.background_waiting.clear();
         self.background_running.clear();
@@ -9795,6 +9844,7 @@ impl Worker {
                 }
             }
             Command::RecentStickers => {
+                self.sticker_backlog = None;
                 self.fetch_missing_stickers();
                 self.emit_stickers();
             }
@@ -12063,12 +12113,15 @@ impl Worker {
                 .insert((chat.to_owned(), parent.to_owned()));
             return;
         }
-        let downloaded = self
-            .archive
-            .message(chat, parent)
-            .ok()
-            .flatten()
-            .and_then(|row| row.content.media().and_then(|media| media.path.clone()));
+        let row = self.archive.message(chat, parent).ok().flatten();
+        if let Some(size) = row.as_ref().and_then(|row| self.hd_size(row)) {
+            self.emit(Event::HdCopies {
+                chat: chat.to_owned(),
+                sizes: vec![(parent.to_owned(), size)],
+            });
+        }
+        let downloaded =
+            row.and_then(|row| row.content.media().and_then(|media| media.path.clone()));
         if downloaded.is_some_and(|path| !is_hd_path(&path)) {
             self.download_in_background(chat.to_owned(), parent.to_owned());
         }
@@ -12201,6 +12254,9 @@ impl Worker {
                 log::warn!("sticker downloads paused: the server asked to slow down");
                 self.sticker_pace.limited(Instant::now());
                 self.sticker_resume = true;
+                if let Some(backlog) = &mut self.sticker_backlog {
+                    backlog.push_front(key);
+                }
             } else if clicked {
                 // Asked for in its chat meanwhile: try again as that click,
                 // which may ask the phone to re-upload it.
@@ -12333,30 +12389,47 @@ impl Worker {
                 let _ = commands.send(Command::StickerFetched { hash, result });
             });
         }
-        // Rows that failed this session are skipped below; asking for that
-        // many more keeps them from filling the window and hiding the rest.
-        let limit = STICKER_FETCH_LIMIT + self.sticker_download_failed.len();
-        match self.archive.stickers_without_file(limit) {
-            Ok(list) => {
-                for key in list {
-                    if self.picker_downloads() >= sticker_pace::IN_FLIGHT {
-                        break;
-                    }
-                    // One already downloading for its chat is not the picker's.
-                    let downloading =
-                        self.downloads
-                            .contains(&(key.0.clone(), key.1.clone(), None));
-                    if downloading
-                        || self.sticker_download_failed.contains(&key)
-                        || !self.sticker_downloads.insert(key.clone())
-                    {
-                        continue;
-                    }
-                    let (chat, id) = key;
-                    self.download(chat, id);
-                }
+        if self.sticker_backlog.is_none() {
+            // Rows that failed this session are skipped below; asking for that
+            // many more keeps them from filling the window and hiding the rest.
+            let limit = STICKER_FETCH_LIMIT + STICKER_GIVE_UP + self.sticker_download_failed.len();
+            let list = self
+                .archive
+                .stickers_without_file(limit)
+                .unwrap_or_else(|error| {
+                    log::warn!("could not list unfetched stickers: {error}");
+                    Vec::new()
+                });
+            self.sticker_backlog = Some(list.into());
+        }
+        while self.picker_downloads() < sticker_pace::IN_FLIGHT
+            && self.sticker_download_failed.len() < STICKER_GIVE_UP
+        {
+            let Some(key) = self.sticker_backlog.as_mut().and_then(VecDeque::pop_front) else {
+                break;
+            };
+            // One already downloading for its chat is not the picker's, and
+            // its chat may have fetched it since it was listed.
+            let downloading = self
+                .downloads
+                .contains(&(key.0.clone(), key.1.clone(), None));
+            let missing = || {
+                self.archive
+                    .message(&key.0, &key.1)
+                    .ok()
+                    .flatten()
+                    .and_then(|message| message.content.media().map(|media| media.path.is_none()))
+                    .unwrap_or(false)
+            };
+            if downloading
+                || self.sticker_download_failed.contains(&key)
+                || !missing()
+                || !self.sticker_downloads.insert(key.clone())
+            {
+                continue;
             }
-            Err(error) => log::warn!("could not list unfetched stickers: {error}"),
+            let (chat, id) = key;
+            self.download(chat, id);
         }
     }
 
@@ -19568,6 +19641,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_hd_copy_is_told_with_its_size_until_it_is_downloaded() {
+        use wa::message_association::AssociationType;
+        let (mut worker, events, _, _) = receipt_tests::worker();
+        worker.privacy_ready = true;
+        let chat = "1@s.whatsapp.net";
+        worker.archive.ensure_chat(chat, "Fixture").unwrap();
+        let mut video = Message {
+            content: Content::Video {
+                media: Media {
+                    mime: "video/mp4".into(),
+                    size: 1_000,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: None,
+                    state: Default::default(),
+                },
+                caption: None,
+                seconds: None,
+                gif: false,
+                note: false,
+            },
+            ..receipt_tests::own_message("clip", 1)
+        };
+        video.chat = chat.into();
+        video.from_me = false;
+        video.sender = chat.into();
+        worker.archive.insert_message(&video, None).unwrap();
+        let (parent, raw) = hd_media(&hd_copy_of(
+            Some("clip"),
+            AssociationType::HD_VIDEO_DUAL_UPLOAD,
+            true,
+        ))
+        .expect("an HD video");
+        let told = |events: &std::sync::mpsc::Receiver<Event>| {
+            events
+                .try_iter()
+                .filter_map(|event| match event {
+                    Event::HdCopies { chat, sizes } => Some((chat, sizes)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let expected = vec![(chat.to_owned(), vec![("clip".to_owned(), 9_000_000)])];
+        told(&events);
+        // As the copy arrives, and again with its message when the chat opens.
+        worker.file_hd_copy(chat, &parent, chat, &raw);
+        assert_eq!(told(&events), expected);
+        let page = |message: &Message| Event::Messages {
+            chat: chat.to_owned(),
+            messages: vec![message.clone()],
+            older: false,
+            complete: true,
+        };
+        worker.emit(page(&video));
+        assert_eq!(told(&events), expected);
+        // Once the file is here there is nothing to say.
+        video.content.media_at_mut(None).unwrap().path = Some("clip_hd.mp4".into());
+        worker.emit(page(&video));
+        assert!(told(&events).is_empty());
+    }
+
+    #[tokio::test]
     async fn newsletter_sends_are_rejected_before_reaching_the_client() {
         let (mut worker, events, _, _) = receipt_tests::worker();
         worker
@@ -23465,6 +23601,7 @@ mod receipt_tests {
             sticker_pace: Default::default(),
             sticker_failed: HashSet::new(),
             sticker_download_failed: HashSet::new(),
+            sticker_backlog: None,
             sticker_resume: false,
             sticker_clicked: HashSet::new(),
             background_waiting: VecDeque::new(),
