@@ -18,10 +18,12 @@ The quickest way there is **Settings → Appearance → Open themes folder**,
 which creates the folder if needed. Each file shows up in the Theme picker
 under its name: `gruvbox.json` becomes **Gruvbox**.
 
-The built-in palettes (Catppuccin, Nord, Rose Pine, and the others in the
-picker) are there too, as ordinary files written the first time ZapFast
+The built-in palettes (Citron, Espresso, Evergreen, Sagebrush, Verdigris,
+Catppuccin, Nord, Rose Pine, and the others in the picker) are there too, as ordinary files written the first time ZapFast
 starts: read them, change them, or start from one. They are yours after that:
-ZapFast never rewrites them, and one you delete stays deleted.
+ZapFast never rewrites one you changed, and one you delete stays deleted. Only a
+Catppuccin, Nord or other shared palette still exactly as it was first written is
+replaced once, by the same colours plus those ZapFast added since.
 
 ## A first theme
 

@@ -24,12 +24,33 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<f32>, String> {
     decode_at_most(bytes, RATE as usize * LONGEST_CLIP_SECONDS as usize)
 }
 
+/// The waveform of an OGG/Opus file, without keeping its samples.
+pub fn file_waveform(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut loudness = Vec::new();
+    let limit = RATE as usize * LONGEST_CLIP_SECONDS as usize;
+    decode_packets(bytes, limit, |samples| {
+        if !samples.is_empty() {
+            let sum: f32 = samples.iter().map(|s| s * s).sum();
+            loudness.push((sum / samples.len() as f32).sqrt());
+        }
+    })?;
+    Ok(waveform(&loudness))
+}
+
 /// [`decode`], refusing a file that decodes to more than `limit` samples.
 fn decode_at_most(bytes: &[u8], limit: usize) -> Result<Vec<f32>, String> {
+    let mut out = Vec::new();
+    decode_packets(bytes, limit, |samples| out.extend_from_slice(samples))?;
+    Ok(out)
+}
+
+/// Hands `each` the mono samples of one packet of an OGG/Opus file at a time,
+/// refusing a file with more than `limit` in all.
+fn decode_packets(bytes: &[u8], limit: usize, mut each: impl FnMut(&[f32])) -> Result<(), String> {
     let bytes = without_stray_first_pages(bytes);
     let mut reader = ogg::PacketReader::new(Cursor::new(&bytes[..]));
     let mut stream: Option<Stream> = None;
-    let mut out = Vec::new();
+    let mut decoded_samples = 0;
     let mut scratch = vec![0f32; LONGEST_PACKET];
     loop {
         let packet = match reader.read_packet() {
@@ -64,15 +85,16 @@ fn decode_at_most(bytes: &[u8], limit: usize) -> Result<Vec<f32>, String> {
         // Remove the encoder lookahead from the decoded output.
         let skip = current.skip.min(mono.len());
         current.skip -= skip;
-        if out.len() + mono.len() - skip > limit {
+        decoded_samples += mono.len() - skip;
+        if decoded_samples > limit {
             return Err("the audio is too long to play".to_owned());
         }
-        out.extend_from_slice(&mono[skip..]);
+        each(&mono[skip..]);
     }
     if stream.is_none() {
         return Err("not an OGG stream".to_owned());
     }
-    Ok(out)
+    Ok(())
 }
 
 /// The OGG file without the beginning-of-stream pages that repeat one of

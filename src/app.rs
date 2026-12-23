@@ -818,6 +818,8 @@ pub struct App {
     pub sticker_found: Option<(String, Vec<PathBuf>)>,
     /// The sticker whose tags are being edited, and what is typed for it.
     pub sticker_tagging: Option<(PathBuf, String)>,
+    /// The sticker pack being renamed, and the name typed for it.
+    pub sticker_pack_naming: Option<(PathBuf, String)>,
     /// Emojis each listed sticker is tagged with.
     pub sticker_emojis: std::collections::HashMap<PathBuf, Vec<String>>,
     /// Text in the "New pack" field.
@@ -1590,6 +1592,9 @@ impl App {
         )));
         app.custom_themes
             .enable_desktop_themes(crate::theme::DESKTOP_THEMES);
+        if let Err(error) = crate::theme::shipped::install(&app.dirs.config.join("themes")) {
+            log::warn!("could not install the shipped themes: {error}");
+        }
         app.load_custom_themes();
         // Reading the desktop's font settings may wait on D-Bus; keep it off
         // the first frame.
@@ -1710,6 +1715,8 @@ impl App {
         active: usize,
         waker: Waker,
     ) -> Self {
+        // Before the tray and the first window draw it.
+        settings.app_icon.wear();
         let palette = settings
             .cached_palette()
             .unwrap_or_else(|| match settings.theme {
@@ -1864,6 +1871,7 @@ impl App {
             sticker_search: String::new(),
             sticker_found: None,
             sticker_tagging: None,
+            sticker_pack_naming: None,
             sticker_emojis: std::collections::HashMap::new(),
             sticker_pack_name: String::new(),
             sticker_pack_created: None,
@@ -3248,6 +3256,34 @@ impl App {
             .filter(|run| !run.is_empty())
     }
 
+    /// Opens the viewer on the post `id`, over the chat that quotes it, or
+    /// says that it is gone.
+    fn show_status(&mut self, id: &str) {
+        let now = crate::util::now();
+        let found = self.status_groups().into_iter().find_map(|group| {
+            let index = group
+                .statuses
+                .iter()
+                .position(|status| status.id == id && status.is_live(now))?;
+            Some((group.sender, index))
+        });
+        let Some((sender, index)) = found else {
+            let said = crate::i18n::gettext(self.locale, "This status is no longer available")
+                .into_owned();
+            self.toast(said);
+            return;
+        };
+        self.page = Page::Updates;
+        self.show_starred = false;
+        self.dialog = None;
+        self.open_message_menu = None;
+        self.status_composing = false;
+        self.status_reply.clear();
+        self.status_viewer = Some(sender);
+        self.status_index = index;
+        self.status_from_chat = true;
+    }
+
     /// The id of the status the viewer shows, if any.
     fn shown_status_id(&self) -> Option<String> {
         let run = self.shown_run()?;
@@ -4447,6 +4483,19 @@ impl App {
                 }
             }
             Event::LinkPreview { url, preview } => self.link_preview_arrived(url, preview),
+            Event::Post { url, post } => {
+                let post = post.map_or(crate::model::Post::Failed, |post| {
+                    let size = post.thumbnail.as_deref().and_then(|bytes| {
+                        image::ImageReader::new(std::io::Cursor::new(bytes))
+                            .with_guessed_format()
+                            .ok()?
+                            .into_dimensions()
+                            .ok()
+                    });
+                    crate::model::Post::Ready(post, size)
+                });
+                self.posts.insert(url, post);
+            }
             Event::Call(update) => self.handle_call_update(*update),
             Event::PhoneOnlyCall(update) => self.handle_phone_only_call(*update),
             Event::CallDevices(devices) => {
@@ -4481,6 +4530,11 @@ impl App {
                         .and_then(|run| run.iter().position(|status| status.id == id))
                 {
                     self.status_index = position;
+                }
+                if let Some(id) = self.status_wanted.take()
+                    && live
+                {
+                    self.show_status(&id);
                 }
             }
             Event::Scheduled(list) => self.scheduled_list(list),
@@ -7463,8 +7517,16 @@ impl App {
             url: url.clone(),
             state: LinkPreviewState::Loading,
         });
-        self.backend.send(Command::FetchLinkPreview { url });
+        let page = self.post_page(&url);
+        self.backend.send(Command::FetchLinkPreview { url, page });
         None
+    }
+
+    /// The page describing the public post at `url`, if posts may be shown.
+    fn post_page(&self, url: &str) -> Option<String> {
+        self.settings
+            .post_previews
+            .then(|| crate::posts::page_for(&self.settings.post_sites, url))?
     }
 
     /// The composer's preview while it belongs to `text` in `chat` of the
@@ -8520,6 +8582,7 @@ impl App {
                     self.backend.send(Command::LoadStatuses);
                     if self.page != Page::Updates {
                         self.status_viewer = None;
+                        self.status_from_chat = false;
                         self.status_composing = false;
                     }
                     self.show_starred = false;
@@ -8612,7 +8675,12 @@ impl App {
                 self.new_call = open;
                 self.new_call_search.clear();
             }
+            Action::OpenStatus(id) => {
+                self.status_wanted = Some(id);
+                self.backend.send(Command::LoadStatuses);
+            }
             Action::OpenStatusSender(sender) => {
+                self.status_from_chat = false;
                 self.status_composing = false;
                 self.status_viewer = Some(sender);
                 self.status_index = 0;
@@ -8621,11 +8689,16 @@ impl App {
             Action::CloseStatusViewer => {
                 self.status_viewer = None;
                 self.status_reply.clear();
+                if std::mem::take(&mut self.status_from_chat) {
+                    self.apply(Action::Open(Page::Chats), ctx);
+                }
             }
             Action::StatusEnded => {
                 let last = self.shown_run().map_or(0, |run| run.len() - 1);
                 let new = self.status_groups().into_iter().find(|group| {
-                    !group.ours()
+                    // One opened from a chat goes back to it at its end.
+                    !self.status_from_chat
+                        && !group.ours()
                         && Some(&group.sender) != self.status_viewer.as_ref()
                         && group.statuses.iter().any(|status| !status.viewed)
                 });
@@ -9468,6 +9541,14 @@ impl App {
                 self.reply_to = None;
                 self.reply_when_loaded = None;
             }
+            Action::ShowPost(url) => {
+                if self.posts.get(&url) != Some(&crate::model::Post::Loading)
+                    && let Some(page) = self.post_page(&url)
+                {
+                    self.posts.insert(url.clone(), crate::model::Post::Loading);
+                    self.backend.send(Command::FetchPost { url, page });
+                }
+            }
             Action::DismissLinkPreview => {
                 if let Some(chat) = self.open_chat.clone()
                     && self.preview_for(&chat, &self.composer).is_some()
@@ -9929,6 +10010,7 @@ impl App {
                 self.forget_unstaged_pictures();
             }
             Action::PlayVoice { message, path } => self.play_voice(message, path),
+            Action::ReadWaveform { message, path } => self.player.read_bars(message, path),
             Action::PlayVideo { message, path } => self.play_video(message, path),
             Action::PlayVideoWhenDownloaded(message) => {
                 self.voice_chat = None;
@@ -10041,6 +10123,10 @@ impl App {
                     self.refocus_composer(ctx);
                 } else {
                     self.picker = Some(tab);
+                    if self.settings.picker_tab != tab {
+                        self.settings.picker_tab = tab;
+                        self.mark_settings_dirty();
+                    }
                     self.picker_search.clear();
                     self.picker_focus = tab == PickerTab::Emoji;
                     if tab == PickerTab::Emoji {
@@ -10229,6 +10315,9 @@ impl App {
             Action::PickStickerPicture => {
                 self.backend.send(Command::PickStickerPicture);
             }
+            Action::EditSticker(path) => {
+                self.backend.send(Command::EditSticker { path });
+            }
             Action::MakeSticker { send } => {
                 if let Some(draft) = self.sticker_draft.take() {
                     let chat = if send { self.open_chat.clone() } else { None };
@@ -10266,6 +10355,9 @@ impl App {
                     self.follow_outgoing(&chat);
                     self.backend.send(Command::SendStickerPack { chat, dir });
                 }
+            }
+            Action::RenameStickerPack { pack, name } => {
+                self.backend.send(Command::RenameStickerPack { pack, name });
             }
             Action::SetStickerPack {
                 pack,
@@ -11114,6 +11206,28 @@ impl App {
                 self.settings.icon_pack = pack;
                 self.mark_settings_dirty();
                 self.apply_icons(ctx);
+            }
+            Action::SetAppIcon(icon) => {
+                self.settings.app_icon = icon;
+                self.mark_settings_dirty();
+                icon.wear();
+                // The Dock keeps the bundle's icon.
+                if cfg!(not(target_os = "macos")) {
+                    const SIZE: usize = 128;
+                    let look = egui::IconData {
+                        rgba: crate::util::icon_rgba(icon, SIZE),
+                        width: SIZE as u32,
+                        height: SIZE as u32,
+                    };
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(std::sync::Arc::new(
+                        look,
+                    ))));
+                }
+                // The tray draws again with the count it shows.
+                if let Some(tray) = &mut self.tray {
+                    let (icon, template) = crate::util::tray_icons(self.tray_badge);
+                    tray.set_icon(icon, Some(template));
+                }
             }
             Action::ImportIcon(icon) => self.import_icons(Some(icon)),
             Action::ImportIcons => self.import_icons(None),
@@ -12957,15 +13071,7 @@ impl App {
             .messages
             .iter()
             .position(|message| message.id == finished)?;
-        let voice_note = |message: &Message| {
-            matches!(
-                message.content,
-                Content::Audio {
-                    voice_note: true,
-                    ..
-                }
-            )
-        };
+        let voice_note = |message: &Message| message.content.is_voice_message();
         if !voice_note(&conversation.messages[position]) {
             return None;
         }
@@ -22679,6 +22785,7 @@ mod tests {
         assert!(!app.addresses_us(&someone_else));
 
         let quote = |sender: &str| crate::model::Quoted {
+            picture: None,
             labelled: None,
             chat: None,
             id: "earlier".into(),
@@ -24761,7 +24868,7 @@ mod tests {
     ) -> Vec<String> {
         std::iter::from_fn(|| commands.try_recv().ok())
             .filter_map(|command| match command {
-                Command::FetchLinkPreview { url } => Some(url),
+                Command::FetchLinkPreview { url, .. } => Some(url),
                 _ => None,
             })
             .collect()
@@ -30083,6 +30190,63 @@ mod name_tests {
         ));
     }
 
+    /// A quoted status opens in the viewer over the chat that quotes it,
+    /// closes back to that chat, and says so once it is gone.
+    #[test]
+    fn a_quoted_status_opens_and_closes_back_to_its_chat() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        let ctx = egui::Context::default();
+        app.page = Page::Chats;
+        let post = |id: &str, sender: &str, minutes: i64| crate::model::StatusUpdate {
+            id: id.into(),
+            sender: sender.into(),
+            sender_name: Some("Ada".into()),
+            timestamp: crate::util::now() - minutes * 60,
+            from_me: false,
+            content: Content::text("hello"),
+            background: None,
+            viewed: false,
+            download_failed: false,
+        };
+        let feed = vec![
+            post("first", "1@s.whatsapp.net", 9),
+            post("second", "1@s.whatsapp.net", 5),
+            post("other", "2@s.whatsapp.net", 3),
+            post("old", "1@s.whatsapp.net", 25 * 60),
+        ];
+        let quoted = crate::model::Quoted {
+            picture: None,
+            chat: Some(crate::model::STATUS_CHAT.into()),
+            id: "second".into(),
+            sender: "1@s.whatsapp.net".into(),
+            sender_name: None,
+            summary: "hello".into(),
+            labelled: Some(false),
+            mentions: Vec::new(),
+        };
+        app.apply(crate::ui::conversation::quote_jump_action(&quoted), &ctx);
+        assert!(matches!(commands.try_recv(), Ok(Command::LoadStatuses)));
+        app.apply_backend_event(Event::Statuses(feed.clone()), true);
+        assert!(app.page == Page::Updates);
+        assert_eq!(app.shown_status_id().as_deref(), Some("second"));
+        // Its end does not run on into other people's statuses.
+        app.apply(Action::StatusEnded, &ctx);
+        assert!(app.status_viewer.is_none());
+        assert!(app.page == Page::Chats);
+
+        for gone in ["old", "missing"] {
+            app.apply(Action::OpenStatus(gone.into()), &ctx);
+            app.apply_backend_event(Event::Statuses(feed.clone()), true);
+            assert!(app.status_viewer.is_none(), "{gone}");
+            assert!(app.page == Page::Chats, "{gone}");
+        }
+        // An ordinary refresh of the feed opens nothing.
+        app.apply_backend_event(Event::Statuses(feed), true);
+        assert!(app.page == Page::Chats);
+    }
+
     /// A status's video plays in the Updates viewer even though no chat
     /// owns it, and stops once the viewer leaves its post.
     #[test]
@@ -31012,6 +31176,7 @@ mod app_lock_tests {
         }];
         let mut reply = plain.clone();
         reply.quoted = Some(crate::model::Quoted {
+            picture: None,
             labelled: None,
             chat: None,
             id: "earlier".into(),

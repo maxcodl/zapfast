@@ -15,7 +15,7 @@ use crate::geo::Spot;
 use crate::markup;
 use crate::model::{
     Action, Chat, ChatActivity, ChatId, Content, Delivery, Dialog, LinkPreview, Media, MediaState,
-    Message, PickerTab, Scroll,
+    Message, Scroll,
 };
 use crate::settings::DeletedMark;
 use crate::theme::{self, Icon, Palette};
@@ -1871,7 +1871,9 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                         if app.composer_tools_open {
                             app.actions.push(Action::SetComposerTools(false));
                         }
-                        app.actions.push(Action::TogglePicker(PickerTab::Emoji));
+                        // The tab used last; the open one's own closes it.
+                        let tab = app.picker.unwrap_or(app.settings.picker_tab);
+                        app.actions.push(Action::TogglePicker(tab));
                     }
                     // The field's own left margin is part of the gap.
                     ui.add_space(COMPOSER_TEXT_GAP - ui.spacing().item_spacing.x - 8.0);
@@ -3144,6 +3146,9 @@ struct View<'a> {
     voice_speed: f32,
     video: &'a crate::video::Player,
     copy_rows: Option<&'a std::sync::Mutex<Vec<crate::transcript::Row>>>,
+    /// The sites public posts are read from and the posts asked for, while
+    /// they may be shown.
+    posts: Option<(&'a str, &'a HashMap<String, crate::model::Post>)>,
     /// The size of the HD copy this chat's photos and videos have, by message.
     hd_copies: Option<&'a HashMap<String, u64>>,
     /// How far this chat's downloading attachments have got, by message.
@@ -3773,6 +3778,10 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32, entering:
         // text-selection annotator reinterpret them as drawn body text.
         copy_rows: (!app.selection.as_ref().is_some_and(|(id, _)| *id == chat.id))
             .then_some(app.copy_rows.as_ref()),
+        posts: app
+            .settings
+            .post_previews
+            .then_some((app.settings.post_sites.as_str(), &app.posts)),
         hd_copies: app.hd_copies.get(&chat.id),
         download_progress: app.download_progress.get(&chat.id),
     };
@@ -5524,8 +5533,8 @@ pub(crate) fn open_reaction_picker_action(chat: &str, message: &str, from_list: 
     }
 }
 
-/// Draws the Smile, Reply and Forward controls beside a hovered message; the
-/// Smile opens the existing picker.
+/// Draws the Smile and Reply controls beside a hovered message; the Smile opens
+/// the existing picker. Forward is in the message's menu.
 /// These hover controls are for the pointer only. They use `Sense::CLICK`, which
 /// is not focusable and adds no accessibility node; the message menu and the
 /// message keys give keyboard and screen-reader users the same actions.
@@ -5534,7 +5543,6 @@ fn reaction_affordance(
     view: &View<'_>,
     message: &Message,
     bubble: &egui::Response,
-    tiles: &[(Rect, String)],
     actions: &mut Vec<Action>,
 ) {
     let bounds = ui.clip_rect().shrink(2.0);
@@ -5584,42 +5592,12 @@ fn reaction_affordance(
     };
     let reply_rect = rect.translate(vec2(outward, 0.0));
     let reply_fits = can_reply && bounds.contains_rect(reply_rect);
-    // Forward takes the next free slot outwards: past reply where the chat can
-    // reply, and reply's own place where it cannot, so every message the
-    // forward dialog accepts offers the control.
-    let forward_rect = rect.translate(vec2(outward * if reply_fits { 2.0 } else { 1.0 }, 0.0));
-    let forward_fits =
-        crate::app::can_select(&message.content) && bounds.contains_rect(forward_rect);
-    let reach = if forward_fits {
-        rect.union(forward_rect)
-    } else if reply_fits {
+    let reach = if reply_fits {
         rect.union(reply_rect)
     } else {
         rect
     };
-    ui.ctx().data_mut(|data| {
-        data.insert_temp(bubble.id.with("forward-rect"), forward_rect);
-    });
     let revealed = reaction_affordance_visible(pointer, shown, reach);
-    // In an album the control acts on the item under the pointer, as the
-    // context menu does. Remember that item: by the time the click lands, the
-    // pointer has already left it for the control. It is dropped over anything
-    // else in the bubble, such as a caption, and once the controls are hidden,
-    // so Forward falls back to the message the row draws instead of forwarding
-    // an item from an earlier hover.
-    let album_target = bubble.id.with("album-hover-target");
-    if !revealed {
-        ui.ctx()
-            .data_mut(|data| data.remove::<String>(album_target));
-    } else if let Some(pos) = pointer {
-        if let Some((_, id)) = tiles.iter().find(|(rect, _)| rect.contains(pos)) {
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(album_target, id.clone()));
-        } else if shown.contains(pos) {
-            ui.ctx()
-                .data_mut(|data| data.remove::<String>(album_target));
-        }
-    }
     if ui.is_rect_visible(rect) && uncovered && revealed {
         floating_circle(ui, &view.palette, rect, response.hovered());
         theme::paint_icon(
@@ -5667,39 +5645,6 @@ fn reaction_affordance(
             .clicked()
         {
             actions.push(Action::Reply(message.id.clone()));
-        }
-    }
-    if forward_fits {
-        let forward = ui.interact(forward_rect, bubble.id.with("forward"), Sense::CLICK);
-        if ui.is_rect_visible(forward_rect) && uncovered && revealed {
-            floating_circle(ui, &view.palette, forward_rect, forward.hovered());
-            theme::paint_icon(
-                ui,
-                Icon::Forward,
-                forward_rect.shrink(5.0),
-                15.0,
-                if forward.hovered() {
-                    view.palette.text
-                } else {
-                    view.palette.secondary
-                },
-            );
-        }
-        if forward
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(crate::i18n::gettext(view.locale, "Forward").as_ref())
-            .clicked()
-        {
-            // An album forwards the item the control is beside, not always
-            // its first member.
-            let target = ui
-                .ctx()
-                .data(|data| data.get_temp::<String>(album_target))
-                .unwrap_or_else(|| message.id.clone());
-            actions.push(Action::ShowDialog(Dialog::Forward {
-                chat: view.chat.id.clone(),
-                messages: vec![target],
-            }));
         }
     }
 }
@@ -6868,7 +6813,7 @@ fn bubble_frame(
         palette: *chat_palette,
         ..*view
     };
-    reaction_affordance(ui, beside, message, &bubble, &tiles, actions);
+    reaction_affordance(ui, beside, message, &bubble, actions);
     // Read right-click from input because inner widgets own their responses.
     // The whole row counts, the empty strip beside the bubble included, as in
     // other messaging apps (#240). Count only the part inside the transcript's
@@ -7315,6 +7260,14 @@ fn quoted_picture(
     view: &View<'_>,
     quoted: &crate::model::Quoted,
 ) -> Option<String> {
+    if let Some(bytes) = quoted.picture.as_deref() {
+        return Some(thumbnail_uri(
+            ctx,
+            crate::model::STATUS_CHAT,
+            &quoted.id,
+            bytes,
+        ));
+    }
     let message = view
         .messages
         .iter()
@@ -7397,7 +7350,10 @@ fn quote_block(
 ) {
     let palette = view.palette;
     let mine = quotes_me(view, quoted);
-    let who = quoted_sender_name(view, quoted, &crate::i18n::gettext(view.locale, "You"));
+    let mut who = quoted_sender_name(view, quoted, &crate::i18n::gettext(view.locale, "You"));
+    if quoted.is_status() {
+        who = format!("{who} · {}", crate::i18n::gettext(view.locale, "Status"));
+    }
     let marked =
         widgets::marked_summary(view.locale, &quoted.summary, quoted.labelled == Some(true));
     let (icon, shown) = match marked {
@@ -8559,6 +8515,10 @@ pub(crate) fn list_menu(
         video: &app.video,
         account_receipts_off: app.account_receipts_off,
         copy_rows: Some(app.copy_rows.as_ref()),
+        posts: app
+            .settings
+            .post_previews
+            .then_some((app.settings.post_sites.as_str(), &app.posts)),
         hd_copies: app.hd_copies.get(&chat.id),
         download_progress: app.download_progress.get(&chat.id),
         selecting: false,
@@ -9235,7 +9195,12 @@ fn inner_entries(view: &View<'_>, message: &Message) -> Vec<InnerEntry> {
     }
     if let Some(quoted) = &message.quoted {
         entries.push(InnerEntry {
-            label: crate::i18n::gettext(view.locale, "Go to replied message").into_owned(),
+            label: if quoted.is_status() {
+                crate::i18n::gettext(view.locale, "View status")
+            } else {
+                crate::i18n::gettext(view.locale, "Go to replied message")
+            }
+            .into_owned(),
             icon: Icon::Reply,
             action: Some(quote_key_action(quoted)),
             enabled: true,
@@ -9446,6 +9411,7 @@ pub(crate) fn copy_key_action(
 /// quotes a message of another chat, which opens at it.
 pub(crate) fn quote_jump_action(quoted: &crate::model::Quoted) -> Action {
     match &quoted.chat {
+        Some(_) if quoted.is_status() => Action::OpenStatus(quoted.id.clone()),
         Some(chat) => Action::OpenMessage {
             chat: chat.clone(),
             message: quoted.id.clone(),
@@ -9718,10 +9684,17 @@ fn content(
             )
         }
         Content::Text { text, preview } => {
-            if let Some(preview) = preview {
+            let post = post_link(view, text);
+            let shown = post.as_ref().is_some_and(|(link, state)| {
+                public_post(ui, view, message, link, *state, width, actions)
+            });
+            if let Some(preview) = preview
+                && !shown
+            {
                 preview_card(ui, view, message, preview, width, actions);
             }
-            let span = (message.quoted.is_some() || preview.is_some()).then_some(width);
+            let span =
+                (message.quoted.is_some() || preview.is_some() || post.is_some()).then_some(width);
             rich_body(ui, view, message, text, width, Some(reserve), span, actions)
         }
         Content::Image {
@@ -11334,20 +11307,15 @@ fn rich_body(
                 .unwrap_or(bubble);
             if matches!(message.content, Content::Text { .. }) {
                 let mut target = bubble.union(rect);
-                // Quote and preview cards have their own click actions and
+                // Quote, preview and post cards have their own click actions and
                 // were registered before the text. Keep their current-frame
                 // rectangles outside this later, enlarged input target.
-                for kind in ["quote", "preview"] {
-                    let present = if kind == "quote" {
-                        message.quoted.is_some()
-                    } else {
-                        matches!(
-                            message.content,
-                            Content::Text {
-                                preview: Some(_),
-                                ..
-                            }
-                        )
+                for kind in ["quote", "preview", "post"] {
+                    let present = match (kind, &message.content) {
+                        ("quote", _) => message.quoted.is_some(),
+                        ("preview", Content::Text { preview, .. }) => preview.is_some(),
+                        (_, Content::Text { text, .. }) => post_link(view, text).is_some(),
+                        _ => false,
                     };
                     if !present {
                         continue;
@@ -11524,6 +11492,122 @@ pub(super) fn page_count(locale: crate::i18n::Locale, pages: Option<u32>) -> Opt
         crate::i18n::ngettext(locale, "{} page", "{} pages", pages)
             .replace("{}", &pages.to_string())
     })
+}
+
+/// The first link in `text` when it leads to a public post that can be shown
+/// here, and what came of asking for it.
+fn post_link<'a>(view: &View<'a>, text: &str) -> Option<(String, Option<&'a crate::model::Post>)> {
+    let (sites, posts) = view.posts?;
+    let link = crate::safety::first_link(text)?;
+    crate::posts::page_for(sites, &link)?;
+    let state = posts.get(&link);
+    Some((link, state))
+}
+
+/// A public post in the message linking to it, or the button asking for it.
+/// Returns whether the post itself is there, in place of the link's card.
+fn public_post(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    link: &str,
+    state: Option<&crate::model::Post>,
+    width: f32,
+    actions: &mut Vec<Action>,
+) -> bool {
+    use crate::model::Post;
+    let palette = view.palette;
+    let id = bubble_id(&view.chat.id, &message.id).with("post");
+    let Some(Post::Ready(post, size)) = state else {
+        let label = match state {
+            Some(Post::Loading) => crate::i18n::gettext(view.locale, "Loading post…"),
+            Some(_) => crate::i18n::gettext(view.locale, "Could not load the post. Try again"),
+            None => crate::i18n::gettext(view.locale, "Show post"),
+        };
+        let loading = matches!(state, Some(Post::Loading));
+        let response = ui
+            .allocate_ui_with_layout(
+                vec2(width, 0.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_width(width);
+                    ui.add_enabled_ui(!loading, |ui| {
+                        theme::soft_button(ui, &palette, Some(Icon::Image), &label, false)
+                    })
+                    .inner
+                },
+            )
+            .inner;
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(id, response.rect));
+        if response.clicked() {
+            actions.push(Action::ShowPost(link.to_owned()));
+        }
+        return false;
+    };
+    let preview = &post.preview;
+    let rect = Frame::new()
+        .fill(palette.window.gamma_multiply(0.35))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::same(8))
+        .show(ui, |ui| {
+            let card = (width - 16.0).max(0.0);
+            ui.allocate_ui_with_layout(vec2(card, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(card);
+                ui.spacing_mut().item_spacing.y = 4.0;
+                if let (Some(bytes), Some((wide, high))) = (&post.thumbnail, size) {
+                    // Across the card, a tall one cut to its middle. A small
+                    // one, such as a profile picture, keeps its size.
+                    let wide = (*wide).max(1) as f32;
+                    let across = if wide * 2.0 < card { wide } else { card };
+                    let full = across * *high as f32 / wide;
+                    let height = full.min(PICTURE_HEIGHT);
+                    let cut = (1.0 - height / full.max(1.0)).max(0.0) / 2.0;
+                    let (rect, _) = ui.allocate_exact_size(vec2(across, height), Sense::hover());
+                    if ui.is_rect_visible(rect) {
+                        let name = format!("{}-post", message.id);
+                        let uri = thumbnail_uri(ui.ctx(), &message.chat, &name, bytes);
+                        egui::Image::new(uri)
+                            .maintain_aspect_ratio(false)
+                            .uv(Rect::from_min_max(pos2(0.0, cut), pos2(1.0, 1.0 - cut)))
+                            .fit_to_exact_size(rect.size())
+                            .corner_radius(4.0)
+                            .paint_at(ui, rect);
+                    }
+                }
+                if let Some(title) = &preview.title {
+                    widgets::rich_text(ui, title, theme::semibold(13.5), palette.text);
+                }
+                if let Some(description) = &preview.description {
+                    let color = palette.text;
+                    let font = theme::regular(13.0);
+                    let line = widgets::line(ui, description, font, color, card, 12);
+                    let (rect, _) = ui.allocate_exact_size(line.size(), Sense::hover());
+                    line.paint(ui, rect.min, color);
+                }
+                let site = reqwest::Url::parse(link)
+                    .ok()
+                    .and_then(|url| url.host_str().map(str::to_owned))
+                    .unwrap_or_default();
+                theme::text(ui, site, theme::regular(12.0), palette.dim);
+            });
+        })
+        .response
+        .rect;
+    ui.ctx().data_mut(|data| data.insert_temp(id, rect));
+    if ui
+        .interact(
+            rect,
+            ui.scope_id().with(("post", &message.id)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
+        actions.push(Action::OpenUrl(link.to_owned()));
+    }
+    ui.add_space(4.0);
+    true
 }
 
 /// Link preview with image, title, and description.
@@ -13360,13 +13444,7 @@ fn bottom_filler(viewport: f32, natural: Option<f32>, spacing: f32) -> f32 {
 }
 
 fn is_voice_note(message: &Message) -> bool {
-    matches!(
-        message.content,
-        Content::Audio {
-            voice_note: true,
-            ..
-        }
-    )
+    message.content.is_voice_message()
 }
 
 /// Whose picture a voice message carries.
@@ -13433,11 +13511,12 @@ fn voice_player(
     let line_height = 50.0;
     let bar_height = 24.0;
     let chip = 44.0;
-    // The sender's picture, or an audio file's music badge.
+    let voice_note = is_voice_note(message);
+    // The sender's picture, or an audio file's music icon.
     let medal = 55.0;
+    let music = 24.0;
     let before_button = 3.0;
     let before_medal = 18.0;
-    let voice_note = is_voice_note(message);
     // The chip appears with the playable clip. On a voice message it takes
     // the picture's place while the clip is in the player, as on the phone.
     let shows_chip = media.path.is_some()
@@ -13448,11 +13527,11 @@ fn voice_player(
         - button
         - 10.0
         - before_button
-        - (medal + before_medal)
+        - before_medal
         - if shows_chip && !voice_note {
-            chip + 10.0
+            music + before_medal + chip
         } else {
-            0.0
+            medal
         })
     .max(0.0);
     let bars: Vec<u8> = if !waveform.is_empty() {
@@ -13460,6 +13539,14 @@ fn voice_player(
     } else if let Some(bars) = view.player.bars(&message.id) {
         bars.to_vec()
     } else {
+        if let Some(path) = &media.path
+            && view.player.can_read_bars()
+        {
+            actions.push(Action::ReadWaveform {
+                message: message.id.clone(),
+                path: path.clone(),
+            });
+        }
         vec![12; crate::voice::BARS]
     };
     // A voice message that was heard, theirs by us or ours by them, takes the
@@ -13570,7 +13657,7 @@ fn voice_player(
                     0.0
                 };
                 // How far the playhead travels: its middle stays inside.
-                let ends = if voice_note { 10.0 } else { 6.0 };
+                let ends = 10.0;
                 let travel = (rect.width() - ends * 2.0).max(0.0);
                 let played_until = rect.left() + ends + fraction * travel;
                 let quiet = palette.voice_bars();
@@ -13582,45 +13669,33 @@ fn voice_player(
                 ui.ctx().data_mut(|data| {
                     data.insert_temp(bubble_id(&view.chat.id, &message.id).with(kind), rect);
                 });
-                if !voice_note {
-                    let track = Rect::from_center_size(rect.center(), vec2(rect.width(), 4.0));
-                    ui.painter().rect_filled(track, 2.0, quiet);
-                    if fraction > 0.0 {
-                        ui.painter().rect_filled(
-                            Rect::from_min_max(track.min, pos2(played_until, track.bottom())),
+                // The bars start clear of the resting playhead.
+                let (bar, pitch) = (2.6, 4.3);
+                let start = rect.left() + ends + 8.0;
+                let room = rect.right() - ends - start;
+                let count = ((room - bar) / pitch + 1.0).max(0.0) as usize;
+                for index in 0..count {
+                    // The loudest of the levels this bar stands for.
+                    let from = index * bars.len() / count;
+                    let to = ((index + 1) * bars.len() / count).max(from + 1);
+                    let level = bars[from..to].iter().copied().max().unwrap_or(0);
+                    // The quietest is a dot: the ends are half circles.
+                    let height = bar + f32::from(level.min(100)) / 100.0 * (bar_height - bar);
+                    let x = start + index as f32 * pitch + bar / 2.0;
+                    let coloured = status.state != State::Idle && x <= played_until;
+                    // Off the pixel grid, where rounding would make some
+                    // bars and gaps wider than others.
+                    ui.painter().add(
+                        egui::epaint::RectShape::filled(
+                            Rect::from_center_size(
+                                egui::pos2(x, rect.center().y),
+                                vec2(bar, height),
+                            ),
                             2.0,
-                            palette.accent,
-                        );
-                    }
-                } else {
-                    // The bars start clear of the resting playhead.
-                    let (bar, pitch) = (2.6, 4.3);
-                    let start = rect.left() + ends + 8.0;
-                    let room = rect.right() - ends - start;
-                    let count = ((room - bar) / pitch + 1.0).max(0.0) as usize;
-                    for index in 0..count {
-                        // The loudest of the levels this bar stands for.
-                        let from = index * bars.len() / count;
-                        let to = ((index + 1) * bars.len() / count).max(from + 1);
-                        let level = bars[from..to].iter().copied().max().unwrap_or(0);
-                        // The quietest is a dot: the ends are half circles.
-                        let height = bar + f32::from(level.min(100)) / 100.0 * (bar_height - bar);
-                        let x = start + index as f32 * pitch + bar / 2.0;
-                        let coloured = status.state != State::Idle && x <= played_until;
-                        // Off the pixel grid, where rounding would make some
-                        // bars and gaps wider than others.
-                        ui.painter().add(
-                            egui::epaint::RectShape::filled(
-                                Rect::from_center_size(
-                                    egui::pos2(x, rect.center().y),
-                                    vec2(bar, height),
-                                ),
-                                2.0,
-                                if coloured { tint } else { quiet },
-                            )
-                            .with_round_to_pixels(false),
-                        );
-                    }
+                            if coloured { tint } else { quiet },
+                        )
+                        .with_round_to_pixels(false),
+                    );
                 }
                 let radius = 6.0;
                 if rect.width() >= radius * 2.0 {
@@ -13675,8 +13750,8 @@ fn voice_player(
             });
             column = drawn.response.rect;
             ui.add_space(before_medal - 10.0);
-            // Level with the middle of the whole player, not the waveform.
             if voice_note && !shows_chip {
+                // Level with the middle of the whole player, not the waveform.
                 let (slot, _) = ui.allocate_exact_size(vec2(medal, button), Sense::hover());
                 let at = Rect::from_center_size(
                     pos2(slot.center().x, column.center().y),
@@ -13684,14 +13759,19 @@ fn voice_player(
                 );
                 voice_picture(ui, view, message, at, tint);
             } else if !voice_note {
-                let (slot, response) = ui.allocate_exact_size(vec2(medal, button), Sense::hover());
+                // Under where a voice message has its picture, or halfway
+                // between the wave and the speed.
+                let room = if shows_chip { music } else { medal };
+                let (slot, response) = ui.allocate_exact_size(vec2(room, button), Sense::hover());
+                // Level with the play button, the wave and the speed.
                 let at = Rect::from_center_size(
-                    pos2(slot.center().x, column.center().y),
-                    Vec2::splat(medal),
+                    pos2(slot.center().x, wave_middle.unwrap_or(slot.center().y)),
+                    Vec2::splat(music),
                 );
-                ui.painter()
-                    .circle_filled(at.center(), medal / 2.0, tint.gamma_multiply(0.22));
-                theme::paint_icon(ui, Icon::Music, at, 24.0, palette.accent);
+                theme::paint_icon(ui, Icon::Music, at, music, palette.accent);
+                if shows_chip {
+                    ui.add_space(before_medal - 10.0);
+                }
                 let label = crate::i18n::gettext(view.locale, "Audio");
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::Label, true, label.as_ref())
@@ -15064,6 +15144,7 @@ END:VCARD"
             "a sticker without a quote"
         );
         message.quoted = Some(crate::model::Quoted {
+            picture: None,
             labelled: None,
             chat: None,
             id: "original".into(),
@@ -15711,6 +15792,7 @@ END:VCARD"
             me: None,
             deleted_mark: app.settings.deleted_mark,
             deleted_text: &app.settings.deleted_text,
+            posts: None,
             auto_download: app.settings.auto_download,
             connected: false,
             poll_voting: &app.poll_voting,
@@ -16341,6 +16423,7 @@ mod reaction_tests {
         assert!(!bare_picture(&messages, &forwarded));
         let mut quoting = photo(None);
         quoting.quoted = Some(crate::model::Quoted {
+            picture: None,
             labelled: None,
             chat: None,
             id: "q".into(),

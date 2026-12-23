@@ -35,6 +35,8 @@ pub const VENUE: Photo = photo!("venue.jpg", 1024, 683);
 pub const DUSK: Photo = photo!("dusk.jpg", 1200, 800);
 /// An astronaut on a spacewalk, a portrait.
 pub const SPACEWALK: Photo = photo!("spacewalk.jpg", 900, 1200);
+/// ZapFast's lime icon, for its link preview.
+pub const ZAPFAST: Photo = photo!("zapfast.png", 256, 256);
 /// Spotifast's logo, for its link preview.
 pub const SPOTIFAST: Photo = photo!("spotifast.png", 256, 256);
 
@@ -175,7 +177,7 @@ mod tests {
 
     #[test]
     fn the_pictures_are_the_sizes_they_say() {
-        for photo in PHOTOS.into_iter().chain([SPOTIFAST]) {
+        for photo in PHOTOS.into_iter().chain([SPOTIFAST, ZAPFAST]) {
             let image = image::load_from_memory(photo.bytes).expect(photo.name);
             assert_eq!(
                 (image.width(), image.height()),

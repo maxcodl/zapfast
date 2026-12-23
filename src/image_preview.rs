@@ -415,6 +415,15 @@ impl StickerPreview {
         self.pack_name.as_deref()
     }
 
+    /// Whether a pack made here holds this sticker, whichever copy it is.
+    pub fn is_in(&self, pack: &crate::model::StickerPack) -> bool {
+        self.hash.as_deref().is_some_and(|hash| {
+            pack.stickers
+                .iter()
+                .any(|path| path.file_stem().is_some_and(|stem| stem == hash))
+        })
+    }
+
     /// Who published the sticker's pack, when its file says.
     pub fn publisher(&self) -> Option<&str> {
         self.publisher.as_deref()

@@ -2772,7 +2772,7 @@ fn compact_row(app: &mut App, ui: &mut egui::Ui, chat: &Chat, reveal: bool) -> e
     response
 }
 
-/// Centre of the unread badge on a collapsed avatar. A "99+" badge, the
+/// Centre of the unread badge on a collapsed avatar. A "999+" badge, the
 /// widest, still ends inside the rail.
 fn compact_badge_center(avatar: Rect) -> egui::Pos2 {
     pos2(avatar.right() - 10.0, avatar.top() + 2.0)

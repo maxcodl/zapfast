@@ -1427,6 +1427,7 @@ fn shelf_strip(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     if let Some(shelf) = picked {
         app.sticker_search.clear();
         app.sticker_tagging = None;
+        app.sticker_pack_naming = None;
         app.actions.push(Action::SelectStickerShelf(shelf));
     }
 }
@@ -1533,6 +1534,14 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                     return;
                 };
                 ui.horizontal(|ui| {
+                    if app
+                        .sticker_pack_naming
+                        .as_ref()
+                        .is_some_and(|(dir, _)| *dir == pack.dir)
+                    {
+                        pack_name_editor(app, ui, palette);
+                        return;
+                    }
                     theme::text(ui, &pack.name, theme::semibold(13.0), palette.text);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let remove = theme::icon_button(
@@ -1560,6 +1569,19 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                             .clicked()
                         {
                             share_pack = Some(pack.dir.clone());
+                        }
+                        let rename = theme::icon_button(
+                            ui,
+                            Icon::Pencil,
+                            15.0,
+                            palette.dim,
+                            palette.text,
+                            &gettext(locale, "Rename this pack"),
+                        );
+                        ui.ctx()
+                            .data_mut(|data| data.insert_temp(rename_pack_id(), rename.rect));
+                        if rename.clicked() {
+                            app.sticker_pack_naming = Some((pack.dir.clone(), pack.name.clone()));
                         }
                     });
                 });
@@ -1589,11 +1611,30 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 }
             }
             StickerShelf::Recent | StickerShelf::Favorites | StickerShelf::Received => {
-                let (stickers, kind) = match shelf {
-                    StickerShelf::Recent => (&app.stickers, Shelf::Recent),
-                    StickerShelf::Favorites => (&app.stickers_saved, Shelf::Favorites),
-                    _ => (&app.stickers_received, Shelf::Pack),
+                let up_to = |limit: u16, all| {
+                    if limit < all {
+                        usize::from(limit)
+                    } else {
+                        usize::MAX
+                    }
                 };
+                let (stickers, kind, limit) = match shelf {
+                    StickerShelf::Recent => (
+                        &app.stickers,
+                        Shelf::Recent,
+                        usize::from(app.settings.recent_stickers),
+                    ),
+                    StickerShelf::Favorites => (
+                        &app.stickers_saved,
+                        Shelf::Favorites,
+                        up_to(
+                            app.settings.favorite_stickers,
+                            crate::settings::ALL_FAVORITES,
+                        ),
+                    ),
+                    _ => (&app.stickers_received, Shelf::Pack, usize::MAX),
+                };
+                let stickers = &stickers[..stickers.len().min(limit)];
                 egui::ScrollArea::vertical()
                     .id_salt(("sticker-shelf", &shelf))
                     .auto_shrink([false, false])
@@ -1636,6 +1677,35 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     }
     if let Some(dir) = share_pack {
         app.actions.push(Action::ShareStickerPack(dir));
+    }
+}
+
+/// Edits a pack's name in its header.
+fn pack_name_editor(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
+    let locale = app.locale;
+    let Some((dir, mut name)) = app.sticker_pack_naming.take() else {
+        return;
+    };
+    let field = ui.add(
+        egui::TextEdit::singleline(&mut name)
+            .id(egui::Id::unique("sticker-pack-name"))
+            .align(egui::Align2::LEFT_CENTER)
+            .hint_text(gettext(locale, "Pack name"))
+            .font(theme::regular(13.0))
+            .char_limit(60)
+            .desired_width((ui.available_width() - 90.0).max(60.0)),
+    );
+    let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+    let mut button = |icon, label: &str| {
+        theme::icon_button(ui, icon, 15.0, palette.dim, palette.text, label).clicked()
+    };
+    let save = button(Icon::Check, &gettext(locale, "Save")) || entered;
+    let cancel = button(Icon::X, &gettext(locale, "Cancel"));
+    if save && !name.trim().is_empty() {
+        app.actions
+            .push(Action::RenameStickerPack { pack: dir, name });
+    } else if !cancel {
+        app.sticker_pack_naming = Some((dir, name));
     }
 }
 
@@ -1898,6 +1968,11 @@ fn remove_pack_id() -> egui::Id {
     egui::Id::unique("remove-pack-button")
 }
 
+/// Where the pack header's rename button was drawn, for interaction tests.
+fn rename_pack_id() -> egui::Id {
+    egui::Id::unique("rename-pack-button")
+}
+
 /// Where the first tile of the last grid was drawn, so interaction tests and
 /// the demo tour can click it.
 pub fn first_tile_id() -> egui::Id {
@@ -1928,6 +2003,7 @@ fn sticker_grid(
     let save_label = gettext(grid.locale, "Add to favorites");
     let unrecent_label = gettext(grid.locale, "Remove from recents");
     let tag_label = gettext(grid.locale, "Edit tags…");
+    let unpack_label = gettext(grid.locale, "Remove from this pack");
     let columns = 5;
     let gap = 6.0;
     let cell = (ui.available_width() - gap * (columns as f32 - 1.0)) / columns as f32;
@@ -1961,6 +2037,12 @@ fn sticker_grid(
                     }
                     if super::menu::item(ui, Some(Icon::Pencil), &tag_label) {
                         choices.tag = Some(path.clone());
+                    }
+                    if shelf == Shelf::Pack
+                        && let Some(pack) = path.parent()
+                        && super::menu::item(ui, Some(Icon::Trash), &unpack_label)
+                    {
+                        choices.pack = Some((pack.to_owned(), path.clone(), false));
                     }
                     if !grid.local.is_empty() {
                         ui.separator();
@@ -2361,6 +2443,35 @@ mod pack_tests {
         );
         app.actions.clear();
         app.sticker_shelf = futebol;
+        frame(&mut app, &ctx, Vec::new());
+        // Its pencil turns the name into a field, and Enter saves it.
+        let pencil = ctx
+            .data(|data| data.get_temp::<egui::Rect>(rename_pack_id()))
+            .expect("the header draws a rename button");
+        frame(&mut app, &ctx, click(pencil.center()));
+        let dir = PathBuf::from("/packs/Futebol");
+        assert_eq!(
+            app.sticker_pack_naming,
+            Some((dir.clone(), "Futebol".to_owned()))
+        );
+        app.sticker_pack_naming = Some((dir.clone(), "Gols".to_owned()));
+        let field = egui::Id::unique("sticker-pack-name");
+        ctx.memory_mut(|memory| memory.request_focus(field));
+        frame(&mut app, &ctx, Vec::new());
+        let enter = egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, &ctx, vec![enter]);
+        assert!(app.actions.contains(&Action::RenameStickerPack {
+            pack: dir,
+            name: "Gols".to_owned(),
+        }));
+        assert_eq!(app.sticker_pack_naming, None);
+        app.actions.clear();
         frame(&mut app, &ctx, Vec::new());
         // The pack's header offers its removal.
         let trash = ctx

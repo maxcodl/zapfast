@@ -139,6 +139,7 @@ mod tests {
         worker
             .handle_command(Command::FetchLinkPreview {
                 url: "https://example.com/a".into(),
+                page: None,
             })
             .await;
         assert!(worker.preview_fetch.is_none());

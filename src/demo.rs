@@ -705,6 +705,7 @@ pub fn populate(app: &mut App) {
                 Content::text("Listened, agreed on *all three* points."),
             );
             row.quoted = Some(Quoted {
+                picture: None,
                 labelled: Some(true),
                 chat: None,
                 id: "ada-voice".into(),
@@ -724,15 +725,15 @@ pub fn populate(app: &mut App) {
                 true,
                 base + 150,
                 Content::Text {
-                    text: "btw I made my own Spotify app from scratch! https://spotifast.rocks/".into(),
+                    text: "btw this is the app I'm writing from, fonts and icons included! https://github.com/maxcodl/zapfast".into(),
                     preview: Some(LinkPreview {
-                        url: "https://spotifast.rocks/".into(),
-                        title: Some("spotifast.rocks".into()),
-                        description: Some("Spotify, native and fast. A lightweight Spotify client written in Rust with egui.".into()),
+                        url: "https://github.com/maxcodl/zapfast".into(),
+                        title: Some("ZapFast".into()),
+                        description: Some("A fast, native WhatsApp client with themes, fonts, icon packs and sticker packs.".into()),
                     }),
                 },
             );
-            row.thumbnail = Some(stock::thumbnail(stock::SPOTIFAST));
+            row.thumbnail = Some(stock::thumbnail(stock::ZAPFAST));
             row
         },
     ];
@@ -944,6 +945,7 @@ pub fn populate(app: &mut App) {
             row.sender = mira.0.to_owned();
             row.sender_name = Some(mira.1.to_owned());
             row.quoted = Some(Quoted {
+                picture: None,
                 labelled: None,
                 chat: None,
                 id: format!("{group}-3"),
@@ -1253,6 +1255,7 @@ fn quote_sample(app: &mut App) {
             Content::text("See you there!"),
         );
         reply.quoted = Some(Quoted {
+            picture: None,
             labelled: None,
             chat: None,
             id: "group-reply".into(),
@@ -1271,6 +1274,7 @@ fn media_reply_sample(app: &mut App, only_kind: Option<&str>) {
     let now = crate::util::now();
     let (_, sticker) = sample_files(app);
     let quoted = Quoted {
+        picture: None,
         labelled: None,
         chat: None,
         id: "reply-original".into(),
@@ -1379,6 +1383,7 @@ fn meta_ai_sample(app: &mut App) {
         ),
     );
     reply.quoted = Some(Quoted {
+        picture: None,
         labelled: None,
         chat: None,
         id: "meta-ai-question".into(),
@@ -1480,6 +1485,44 @@ fn sticker_corners_sample(app: &mut App) {
     app.open_chat = Some(id.into());
 }
 
+/// Replies to a friend's statuses: a photo answered with the plain heart
+/// phones send, one answered in words, and a written status.
+fn status_replies_sample(app: &mut App) {
+    let id = SAMPLES[0].id;
+    let now = crate::util::now();
+    let picture = image::load_from_memory(stock::DUSK.bytes)
+        .ok()
+        .and_then(|photo| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            photo
+                .thumbnail(72, 72)
+                .to_rgb8()
+                .write_to(&mut bytes, image::ImageFormat::Jpeg)
+                .ok()?;
+            Some(bytes.into_inner())
+        });
+    let reply = |name: &str, at: i64, text: &str, summary: &str, photo: bool| {
+        let mut row = message(id, name, true, now - at, Content::text(text));
+        row.quoted = Some(Quoted {
+            picture: picture.clone().filter(|_| photo),
+            labelled: Some(photo),
+            chat: Some(crate::model::STATUS_CHAT.into()),
+            id: format!("status-{name}"),
+            sender: id.into(),
+            sender_name: None,
+            summary: summary.into(),
+            mentions: Vec::new(),
+        });
+        row
+    };
+    app.conversations.entry(id.into()).or_default().messages = vec![
+        reply("heart", 300, "\u{2764}", "Photo", true),
+        reply("words", 200, "What a view!", "Photo", true),
+        reply("text", 100, "Good luck with it", "Launch day", false),
+    ];
+    app.open_chat = Some(id.into());
+}
+
 /// Applies the UI state selected by `--demo-page`.
 fn interactive_sample(app: &mut App, with_image: bool) {
     use crate::model::{InteractiveButton, InteractiveCard};
@@ -1537,6 +1580,7 @@ fn interactive_sample(app: &mut App, with_image: bool) {
         },
     );
     reply.quoted = Some(Quoted {
+        picture: None,
         labelled: None,
         chat: None,
         id: "interactive-card".into(),
@@ -2155,6 +2199,7 @@ fn bubbles_sample(app: &mut App) {
         message(id, "bubbles-out-4", true, 0, text("Then coffee is on me")),
     ];
     rows[4].quoted = Some(crate::model::Quoted {
+        picture: None,
         labelled: None,
         id: "bubbles-in-2".into(),
         sender: id.into(),
@@ -2528,6 +2573,24 @@ fn starred_sample(app: &mut App, menu: Option<&str>) {
     app.open_list_menu = menu.map(|id| (chat, id.to_owned()));
 }
 
+/// Six seconds of an uneven tone and the file in the media cache holding it.
+fn demo_clip(app: &App) -> (Vec<f32>, std::path::PathBuf) {
+    let tone: Vec<f32> = (0..crate::voice::RATE * 6)
+        .map(|i| {
+            let t = i as f32 / crate::voice::RATE as f32;
+            // Uneven, as speech is.
+            let level = (t * 9.0).sin() * (t * 23.0).cos() * (t * 1.7).cos();
+            (t * 220.0 * std::f32::consts::TAU).sin() * 0.4 * level.abs().sqrt()
+        })
+        .collect();
+    let path = app.dirs.media_cache_dir().join("demo-voice.ogg");
+    if let Ok(bytes) = crate::voice::encode(&tone) {
+        let _ = std::fs::create_dir_all(path.parent().expect("a directory"));
+        let _ = std::fs::write(&path, bytes);
+    }
+    (tone, path)
+}
+
 /// Configures synthetic offline demo states and appearance for tests and screenshots.
 /// Audio fixtures vary voice-note and forwarding metadata independently without playback.
 pub fn apply_flags(app: &mut App, page: Option<&str>) {
@@ -2749,6 +2812,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 let messages = &mut app.conversations.get_mut(SAMPLES[0].id).unwrap().messages;
                 for message in messages {
                     message.quoted = Some(crate::model::Quoted {
+                        picture: None,
                         labelled: Some(false),
                         id: "synthetic-quoted-message".into(),
                         sender: SAMPLES[0].id.into(),
@@ -2774,6 +2838,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 let messages = &mut app.conversations.get_mut(SAMPLES[0].id).unwrap().messages;
                 messages[3].content.media_at_mut(None).unwrap().path = Some(saved);
                 messages[2].quoted = Some(crate::model::Quoted {
+                    picture: None,
                     labelled: None,
                     id: "synthetic-quoted-message".into(),
                     sender: SAMPLES[0].id.into(),
@@ -3118,6 +3183,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     let mut reply =
                         message(chat, id, own, now - 60, Content::text("Reply preview test"));
                     reply.quoted = Some(Quoted {
+                        picture: None,
                         labelled: None,
                         chat: None,
                         id: "arabic-original".into(),
@@ -3156,6 +3222,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                         let mut reply =
                             message(id, "rtl-reply", true, now, Content::text("שלום עולם"));
                         reply.quoted = Some(Quoted {
+                            picture: None,
                             labelled: None,
                             chat: None,
                             id: "rtl-hebrew".into(),
@@ -3174,6 +3241,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                         let text = Content::text("עולה 3.14 ש״ח");
                         let mut reply = message(id, "rtl-digits-reply", false, now, text);
                         reply.quoted = Some(Quoted {
+                            picture: None,
                             labelled: None,
                             chat: None,
                             id: "rtl-digits".into(),
@@ -3556,7 +3624,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.custom_themes = crate::theme::Catalog::preview(themes, true);
             }
             choice if choice.starts_with("theme=") => {
-                let themes: Vec<_> = crate::theme::presets().collect();
+                let themes: Vec<_> = crate::theme::shipped::themes().collect();
                 if let Some(theme) = themes
                     .iter()
                     .find(|theme| Some(theme.filename.as_str()) == choice.strip_prefix("theme="))
@@ -4356,7 +4424,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             // The card above the composer for a link being written, loaded
             // and shown.
             "link-preview" | "link-preview-loading" => {
-                const LINK: &str = "https://spotifast.rocks/";
+                const LINK: &str = "https://github.com/maxcodl/zapfast";
                 app.open_chat = Some(SAMPLES[0].id.to_owned());
                 app.composer = format!("Have you tried {LINK} yet?");
                 app.composer_preview = Some(crate::app::ComposerPreview {
@@ -4367,13 +4435,13 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                         crate::app::LinkPreviewState::Ready(crate::model::ComposedPreview {
                             preview: LinkPreview {
                                 url: LINK.to_owned(),
-                                title: Some("spotifast.rocks".into()),
+                                title: Some("ZapFast".into()),
                                 description: Some(
-                                    "Spotify, native and fast. A lightweight Spotify client written in Rust with egui."
+                                    "A fast, native WhatsApp client with themes, fonts, icon packs and sticker packs."
                                         .into(),
                                 ),
                             },
-                            thumbnail: Some(stock::thumbnail(stock::SPOTIFAST)),
+                            thumbnail: Some(stock::thumbnail(stock::ZAPFAST)),
                         })
                     } else {
                         crate::app::LinkPreviewState::Loading
@@ -4619,6 +4687,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     .flat_map(|conversation| &mut conversation.messages)
                 {
                     row.quoted = Some(crate::model::Quoted {
+                        picture: None,
                         chat: None,
                         id: "ada-emoji".into(),
                         sender: row.sender.clone(),
@@ -4629,7 +4698,60 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                     });
                 }
             }
-            "audio-types" => {
+            // A shown post above one not asked for yet.
+            "posts" => {
+                app.settings.post_previews = true;
+                let chat = app.open_chat.clone().unwrap_or_default();
+                let link = "https://x.com/zapfast/status/1";
+                let base = crate::util::now() - 60;
+                let row = |id: &str, from_me, at, text: String| {
+                    message(
+                        &chat,
+                        id,
+                        from_me,
+                        at,
+                        Content::Text {
+                            text,
+                            preview: None,
+                        },
+                    )
+                };
+                let rows = vec![
+                    row(
+                        "post-shown",
+                        false,
+                        base,
+                        format!("look at this {link}?s=20"),
+                    ),
+                    row(
+                        "post-offered",
+                        true,
+                        base + 30,
+                        "and this one https://www.instagram.com/p/demo/".to_owned(),
+                    ),
+                ];
+                if let Some(conversation) = app.conversations.get_mut(&chat) {
+                    conversation.messages = rows;
+                }
+                let picture = stock::LAUNCH.bytes.to_vec();
+                let size = image::load_from_memory(&picture)
+                    .ok()
+                    .map(|picture| (picture.width(), picture.height()));
+                let post = crate::model::ComposedPreview {
+                    preview: LinkPreview {
+                        url: format!("{link}?s=20"),
+                        title: Some("Ada Lovelace (@ada)".into()),
+                        description: Some("Liftoff!\nThe whole beach came to watch it go.".into()),
+                    },
+                    thumbnail: Some(picture),
+                };
+                app.posts.insert(
+                    format!("{link}?s=20"),
+                    crate::model::Post::Ready(post, size),
+                );
+            }
+            "audio-types" | "audio-downloaded" => {
+                let path = (part == "audio-downloaded").then(|| demo_clip(app).1);
                 let chat = app.open_chat.clone().unwrap_or_default();
                 if let Some(conversation) = app.conversations.get_mut(&chat) {
                     let source = conversation
@@ -4651,13 +4773,21 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                             row.timestamp += index as i64;
                             row.forwarded = forwarded;
                             if let Content::Audio {
+                                media,
                                 seconds: duration,
                                 voice_note: note,
-                                ..
+                                waveform,
                             } = &mut row.content
                             {
                                 *duration = Some(seconds);
                                 *note = voice_note;
+                                if !voice_note {
+                                    media.mime = "audio/mpeg".into();
+                                    waveform.clear();
+                                }
+                                if path.is_some() {
+                                    media.path.clone_from(&path);
+                                }
                             }
                             row
                         })
@@ -4667,19 +4797,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             }
             "voice" => {
                 // Use a valid clip for playback tests.
-                let tone: Vec<f32> = (0..crate::voice::RATE * 6)
-                    .map(|i| {
-                        let t = i as f32 / crate::voice::RATE as f32;
-                        // Uneven, as speech is.
-                        let level = (t * 9.0).sin() * (t * 23.0).cos() * (t * 1.7).cos();
-                        (t * 220.0 * std::f32::consts::TAU).sin() * 0.4 * level.abs().sqrt()
-                    })
-                    .collect();
-                let path = app.dirs.media_cache_dir().join("demo-voice.ogg");
-                if let Ok(bytes) = crate::voice::encode(&tone) {
-                    let _ = std::fs::create_dir_all(path.parent().expect("a directory"));
-                    let _ = std::fs::write(&path, bytes);
-                }
+                let (tone, path) = demo_clip(app);
                 let waveform = crate::voice::waveform(&tone);
                 let open = app.open_chat.clone().unwrap_or_default();
                 for id in ["ada-voice", "you-voice"] {
@@ -4985,6 +5103,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             "sticker-search" => sticker_sample(app, crate::model::StickerShelf::Recent, "laugh"),
             "sticker-animated" => animated_sticker_sample(app),
             "sticker-corners" => sticker_corners_sample(app),
+            "status-replies" => status_replies_sample(app),
             "sticker-add" => sticker_sample(app, crate::model::StickerShelf::Add, ""),
             // A received sticker shown large, not yet a favorite, naming the
             // pack and publisher its file carries.
@@ -5140,7 +5259,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
                 app.scroll_to_bottom = true;
             }
             // `archived-unread-120`: that many archived chats unread, for the
-            // rail's count ("99+" past 99).
+            // rail's count ("999+" past 999).
             other
                 if let Some(count) = other
                     .strip_prefix("archived-unread-")
@@ -5224,7 +5343,7 @@ fn pin_sample(app: &mut App) {
     let sample = [
         (
             "ada-link",
-            "btw I made my own Spotify app from scratch! https://spotifast.rocks/",
+            "btw this is the app I'm writing from, fonts and icons included! https://github.com/maxcodl/zapfast",
             2,
         ),
         ("ada-reply", "Listened, agreed on all three points.", 2),
@@ -9381,6 +9500,7 @@ mod tests {
         let target = on.app.conversations[&on.chat].messages[0].clone();
         let conversation = on.app.conversations.get_mut(&on.chat).unwrap();
         conversation.message_mut("key-fixture").unwrap().quoted = Some(crate::model::Quoted {
+            picture: None,
             labelled: None,
             chat: None,
             id: target.id.clone(),
@@ -9407,6 +9527,7 @@ mod tests {
         );
         let conversation = on.app.conversations.get_mut(&on.chat).unwrap();
         conversation.message_mut("key-fixture").unwrap().quoted = Some(crate::model::Quoted {
+            picture: None,
             labelled: None,
             chat: None,
             id: target.id.clone(),
@@ -9592,6 +9713,7 @@ mod tests {
         let target = on.app.conversations[&on.chat].messages[0].clone();
         let conversation = on.app.conversations.get_mut(&on.chat).unwrap();
         conversation.message_mut("key-fixture").unwrap().quoted = Some(crate::model::Quoted {
+            picture: None,
             labelled: None,
             chat: None,
             id: target.id.clone(),
@@ -11191,6 +11313,7 @@ mod tests {
             "sticker-search",
             "sticker-animated",
             "sticker-corners",
+            "status-replies",
             "sticker-add",
             "sticker-view",
             "sticker-sound",
@@ -14533,7 +14656,13 @@ mod tests {
                 let ctx = egui::Context::default();
                 app.attach(&ctx);
                 let chat = sample_ids()[0].to_owned();
-                let mut clip = media("audio/ogg; codecs=opus", 12_000, None, None);
+                // A recording is a voice message whether marked so or not.
+                let (mime, waveform) = if note {
+                    ("audio/ogg; codecs=opus", demo_waveform())
+                } else {
+                    ("audio/mpeg", Vec::new())
+                };
+                let mut clip = media(mime, 12_000, None, None);
                 clip.state = state;
                 app.conversations.get_mut(&chat).unwrap().messages = vec![message(
                     &chat,
@@ -14544,7 +14673,7 @@ mod tests {
                         media: clip,
                         seconds: Some(5),
                         voice_note: note,
-                        waveform: demo_waveform(),
+                        waveform,
                     },
                 )];
                 render(&mut app, &ctx);
@@ -16940,6 +17069,98 @@ mod tests {
         assert!(
             app.sticker_view.is_none(),
             "a click on the sticker closes it"
+        );
+    }
+
+    /// Under a sticker shown large are the phone's other choices: filing it
+    /// in a pack, making another from it, and opening the pack it came from.
+    #[test]
+    fn a_large_sticker_offers_what_the_phone_does() {
+        use crate::backend::Command;
+        use crate::model::{PickerTab, StickerPack, StickerShelf};
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let good = std::path::PathBuf::from("/packs/Good dogs");
+        let mine = std::path::PathBuf::from("/packs/Mine");
+        let row = |label: &str| {
+            ctx.data(|data| {
+                data.get_temp::<egui::Rect>(crate::ui::image_preview::sticker_row_id(label))
+            })
+        };
+        let click = |app: &mut App, pos: egui::Pos2| {
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame_with(app, &ctx, vec![egui::Event::PointerMoved(pos), press(true)]);
+            frame_with(app, &ctx, vec![press(false)]);
+            render(app, &ctx);
+        };
+        let open = |app: &mut App| {
+            apply_flags(app, Some("sticker-view"));
+            app.sticker_packs = [(&good, "Good dogs", false), (&mine, "Mine", true)]
+                .map(|(dir, name, local)| StickerPack {
+                    name: name.into(),
+                    dir: dir.clone(),
+                    stickers: Vec::new(),
+                    local,
+                })
+                .into();
+            render(app, &ctx);
+            app.sticker_view.as_ref().expect("open").path().to_owned()
+        };
+        app.backend.record_demo_commands();
+
+        let sticker = open(&mut app);
+        let favorite = ctx
+            .data(|data| {
+                data.get_temp::<egui::Rect>(crate::ui::image_preview::sticker_favorite_id())
+            })
+            .expect("the favorite button is drawn");
+        let mut above = favorite;
+        for label in [
+            "Add to sticker pack",
+            "Edit",
+            "Create your own",
+            "View sticker pack",
+        ] {
+            let rect = row(label).unwrap_or_else(|| panic!("{label} is offered"));
+            assert_eq!(rect.left(), favorite.left(), "{label} lines up");
+            assert!(rect.top() >= above.bottom(), "{label} is under the last");
+            above = rect;
+        }
+        click(&mut app, row("Edit").unwrap().center());
+        assert!(app.sticker_view.is_none());
+        assert!(
+            app.backend.take_demo_commands().iter().any(
+                |command| matches!(command, Command::EditSticker { path } if *path == sticker)
+            )
+        );
+
+        open(&mut app);
+        click(&mut app, row("View sticker pack").unwrap().center());
+        assert!(app.sticker_view.is_none());
+        assert_eq!(app.picker, Some(PickerTab::Stickers));
+        assert_eq!(app.sticker_shelf, StickerShelf::Pack(good.clone()));
+
+        // The packs made here are listed, not the imported one.
+        app.picker = None;
+        let sticker = open(&mut app);
+        let add = row("Add to sticker pack").unwrap();
+        click(&mut app, add.center());
+        app.backend.take_demo_commands();
+        click(&mut app, add.left_bottom() + egui::vec2(40.0, 24.0));
+        let commands = app.backend.take_demo_commands();
+        assert!(
+            commands.iter().any(|command| matches!(
+                command,
+                Command::SetStickerPack { pack, sticker: filed, member: true }
+                    if *pack == mine && *filed == sticker
+            )),
+            "{commands:?}"
         );
     }
 
@@ -21276,62 +21497,49 @@ mod tests {
         );
     }
 
-    /// Forward sits a step past reply and opens the same dialog the context
-    /// menu does, for the message it is drawn beside.
+    /// Reply sits a step past React, and nothing sits past Reply: forwarding
+    /// is in the message's menu.
     #[test]
-    fn clicking_the_hover_forward_control_opens_the_forward_dialog() {
+    fn the_hover_controls_are_react_and_reply() {
         let mut app = app();
         let chat = sample_ids()[0].to_owned();
         app.conversations.get_mut(&chat).unwrap().messages = vec![message(
             &chat,
-            "forward-me",
+            "text",
             false,
             100,
-            Content::text("Forward me"),
+            Content::text("Hover me"),
         )];
         let ctx = egui::Context::default();
         app.attach(&ctx);
         for _ in 0..3 {
             render(&mut app, &ctx);
         }
-
-        let id = crate::ui::conversation::bubble_id(&chat, "forward-me");
+        let id = crate::ui::conversation::bubble_id(&chat, "text");
         let bubble = ctx
             .data(|data| data.get_temp::<egui::Rect>(id.with("rect")))
             .expect("the bubble publishes its rect");
-        let forward = ctx
-            .data(|data| data.get_temp::<egui::Rect>(id.with("forward-rect")))
-            .expect("the forward control publishes its rect");
-        assert!(
-            !forward.intersects(bubble),
-            "the control {forward:?} overlaps the bubble {bubble:?}"
-        );
-
-        let pos = forward.center();
-        let press = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
+        // Each control is 26 points wide, 4 apart, 6 past the bubble.
+        let click = |app: &mut App, step: f32| {
+            let pos = bubble.right_center() + egui::vec2(6.0 + 13.0 + 30.0 * step, 0.0);
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let over = egui::Event::PointerMoved(bubble.center());
+            frame_with(app, &ctx, vec![over]);
+            frame_with(app, &ctx, vec![egui::Event::PointerMoved(pos), press(true)]);
+            frame_with(app, &ctx, vec![press(false)]);
         };
-        frame_with(
-            &mut app,
-            &ctx,
-            vec![egui::Event::PointerMoved(bubble.center())],
-        );
-        frame_with(
-            &mut app,
-            &ctx,
-            vec![egui::Event::PointerMoved(pos), press(true)],
-        );
-        frame_with(&mut app, &ctx, vec![press(false)]);
-        assert!(
-            matches!(
-                &app.dialog,
-                Some(Dialog::Forward { messages, .. }) if messages == &["forward-me".to_owned()]
-            ),
-            "the control forwards this message, got {:?}",
-            app.dialog
+        click(&mut app, 2.0);
+        assert!(app.dialog.is_none(), "{:?}", app.dialog);
+        assert!(app.reply_to.is_none());
+        click(&mut app, 1.0);
+        assert_eq!(
+            app.reply_to.as_ref().map(|target| target.id.as_str()),
+            Some("text")
         );
     }
 
@@ -24434,6 +24642,7 @@ mod tests {
             );
             if kind == "quote" {
                 row.quoted = Some(Quoted {
+                    picture: None,
                     labelled: None,
                     chat: None,
                     id: "original".into(),
@@ -25745,6 +25954,7 @@ mod tests {
                 Content::text("See you there"),
             );
             reply.quoted = Some(Quoted {
+                picture: None,
                 labelled: Some(original.content.labelled()),
                 chat: Some(group.into()),
                 id: original.id,
@@ -28256,6 +28466,47 @@ mod tests {
         assert_eq!(app.dialog, Some(crate::model::Dialog::Shortcuts));
     }
 
+    /// The message box's button opens the stickers at first, then whichever
+    /// tab was used last, and closes the picker when it is open.
+    #[test]
+    fn the_picker_button_opens_the_tab_used_last() {
+        use crate::model::PickerTab;
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.backend.record_demo_commands();
+        for _ in 0..2 {
+            render(&mut app, &ctx);
+        }
+        let click = |app: &mut App| {
+            let pos = app.picker_anchor.expect("the button is drawn").center();
+            for pressed in [true, false] {
+                let button = egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame_with(app, &ctx, vec![egui::Event::PointerMoved(pos), button]);
+            }
+            render(app, &ctx);
+        };
+        click(&mut app);
+        assert_eq!(app.picker, Some(PickerTab::Stickers));
+        click(&mut app);
+        assert_eq!(app.picker, None);
+        for tab in [PickerTab::Gifs, PickerTab::Emoji] {
+            app.actions.push(crate::model::Action::TogglePicker(tab));
+            render(&mut app, &ctx);
+            app.actions.push(crate::model::Action::ClosePicker);
+            render(&mut app, &ctx);
+            click(&mut app);
+            assert_eq!(app.picker, Some(tab));
+            click(&mut app);
+            assert_eq!(app.picker, None);
+        }
+    }
+
     #[test]
     fn sending_text_closes_the_emoji_picker() {
         for enter_sends in [true, false] {
@@ -28357,10 +28608,43 @@ mod tests {
         render(&mut app, &ctx);
         let texture = ctx
             .data_mut(|data| {
-                data.get_temp::<egui::TextureHandle>(egui::Id::unique(("zapfast-mark", 44_usize)))
+                data.get_temp::<egui::TextureHandle>(egui::Id::unique((
+                    "zapfast-mark",
+                    crate::app_icon::AppIcon::Original,
+                    44_usize,
+                )))
             })
             .expect("the mark was drawn at 44 pixels");
         assert_eq!(texture.resolution(), [44, 44]);
+    }
+
+    /// A click on one of the icons in Settings makes it the app's.
+    #[test]
+    fn an_app_icon_is_picked_in_settings() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.page = Page::Settings;
+        app.settings_search = "app icon".into();
+        for _ in 0..3 {
+            render(&mut app, &ctx);
+        }
+        let picked = crate::app_icon::AppIcon::NightLime;
+        let rect = ctx
+            .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("app-icon", picked))))
+            .expect("the icon is offered");
+        for pressed in [true, false] {
+            let button = egui::Event::PointerButton {
+                pos: rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let over = egui::Event::PointerMoved(rect.center());
+            frame_with(&mut app, &ctx, vec![over, button]);
+        }
+        render(&mut app, &ctx);
+        assert_eq!(app.settings.app_icon, picked);
     }
 
     /// The shortcuts dialog stays inside the window: two columns where the
@@ -30499,6 +30783,105 @@ mod bubble_detail_tests {
         }
     }
 
+    /// A public post loads only when asked for, from its helper site, shows
+    /// in the message, and opens the link that was sent.
+    #[test]
+    fn a_public_post_is_shown_on_request_and_opens_the_link_sent() {
+        let mut app = app();
+        apply_flags(&mut app, Some("posts"));
+        app.backend.record_demo_commands();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let chat = app.open_chat.clone().unwrap();
+        let place = |id: &str| crate::ui::conversation::bubble_id(&chat, id).with("post");
+        let size = egui::vec2(1180.0, 900.0);
+        frames(&mut app, &ctx, size);
+        // The chat scrolls to its end before anything can be clicked.
+        let mut shown = rect(&ctx, place("post-shown")).expect("the post is in its message");
+        for _ in 0..20 {
+            frames(&mut app, &ctx, size);
+            let now = rect(&ctx, place("post-shown")).unwrap();
+            if std::mem::replace(&mut shown, now) == now {
+                break;
+            }
+        }
+        assert!(shown.height() > 150.0, "with its picture: {shown:?}");
+        let asked = |app: &mut App| {
+            app.backend
+                .take_demo_commands()
+                .into_iter()
+                .filter_map(|command| match command {
+                    crate::backend::Command::FetchPost { url, page } => Some((url, page)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(asked(&mut app), [], "nothing loads by itself");
+        let link = "https://www.instagram.com/p/demo/".to_owned();
+        // Clicks at `pos` and returns the links that opened.
+        let click = |app: &mut App, pos: egui::Pos2| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let mut opened = Vec::new();
+            for events in [
+                vec![egui::Event::PointerMoved(pos)],
+                vec![button(true)],
+                vec![button(false)],
+                vec![],
+            ] {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let ctx = ui.ctx().clone();
+                        app.background_frame(&ctx);
+                        app.frame_ui(ui);
+                    },
+                );
+                output.textures_delta.clear();
+                for command in output.platform_output.commands {
+                    if let egui::OutputCommand::OpenUrl(open) = command {
+                        opened.push(open.url);
+                    }
+                }
+            }
+            opened
+        };
+        assert_eq!(
+            click(&mut app, shown.center()),
+            ["https://x.com/zapfast/status/1?s=20"],
+            "the post at {shown:?} opens the link as it was sent"
+        );
+        let offer = rect(&ctx, place("post-offered")).expect("a button to show the other");
+        assert!(click(&mut app, offer.center()).is_empty());
+        app.actions
+            .push(crate::model::Action::ShowPost(link.clone()));
+        frames(&mut app, &ctx, size);
+        assert_eq!(
+            asked(&mut app),
+            [(link.clone(), "https://kkclip.com/p/demo/".to_owned())],
+            "once, from its helper"
+        );
+        assert_eq!(app.posts.get(&link), Some(&crate::model::Post::Loading));
+        // Turned off, there is neither a post nor a way to ask for one.
+        app.settings.post_previews = false;
+        ctx.data_mut(|data| data.remove::<egui::Rect>(place("post-shown")));
+        frames(&mut app, &ctx, size);
+        assert!(rect(&ctx, place("post-shown")).is_none());
+        app.actions.push(crate::model::Action::ShowPost(
+            "https://x.com/a/status/2".into(),
+        ));
+        frames(&mut app, &ctx, size);
+        assert_eq!(asked(&mut app), []);
+    }
+
     /// Both audio types keep their own player treatment and forwarding label
     /// across themes, bubble sides, download states, and narrow layouts.
     #[test]
@@ -30545,6 +30928,11 @@ mod bubble_detail_tests {
                             assert_eq!(badge.is_some(), !voice);
                             if let Some(badge) = badge {
                                 assert!(frame.contains_rect(badge), "music badge fits in bubble");
+                                let track = rect(&ctx, bubble.with("audio-track")).unwrap();
+                                assert!(
+                                    (badge.center().y - track.center().y).abs() < 0.5,
+                                    "the music icon is level with its track"
+                                );
                             }
                             let chip =
                                 rect(&ctx, crate::ui::conversation::speed_chip_id(&chat, id));
@@ -30561,6 +30949,24 @@ mod bubble_detail_tests {
                             );
                             if let Some(chip) = chip {
                                 assert!(frame.contains_rect(chip), "speed control fits in bubble");
+                                let badge = badge.expect("audio file has its icon");
+                                assert!(
+                                    (chip.center().y - badge.center().y).abs() < 0.5,
+                                    "the speed control is level with the music icon"
+                                );
+                            }
+                            if !voice && !downloaded {
+                                let other =
+                                    crate::ui::conversation::bubble_id(&chat, "audio-original");
+                                let wave = rect(&ctx, other.with("voice-waveform")).unwrap();
+                                let track = rect(&ctx, bubble.with("audio-track")).unwrap();
+                                assert_eq!(track.x_range(), wave.x_range(), "the waves line up");
+                                let picture = rect(&ctx, other.with("voice-picture")).unwrap();
+                                let badge = badge.expect("audio file has its icon");
+                                assert!(
+                                    (badge.center().x - picture.center().x).abs() < 0.5,
+                                    "the music icon is under the picture"
+                                );
                             }
                             assert_eq!(rect(&ctx, bubble.with("forwarded")).is_some(), forwarded);
                         }
@@ -31552,13 +31958,13 @@ mod rail_tests {
     }
 
     /// A rail count stays inside the rail, on its icon's top-right corner,
-    /// for one, two and three characters ("99+" included).
+    /// for one to four characters ("999+" included).
     #[test]
     fn the_rails_count_badge_stays_inside_the_rail() {
         use crate::ui::widgets::{ICON_BADGE_HEIGHT, ICON_BADGE_RING};
         for macos in [false, true] {
             let mut widths = Vec::new();
-            for count in [7, 42, 120] {
+            for count in [7, 42, 151, 1200] {
                 let (_app, ctx) = open(&format!("chat,archived-unread-{count}"), macos);
                 let rail = rail_rect(&ctx).expect("the rail is drawn");
                 let plate = destination_rect(&ctx, Destination::Archived);

@@ -86,6 +86,8 @@ pub struct Account {
     /// chat again within `AVATAR_REVALIDATE` does not ask WhatsApp again.
     pub(crate) avatar_revalidations: HashMap<(String, bool), Instant>,
     pub(crate) played_told: HashSet<String>,
+    /// The public posts the reader asked to see, by the link in the message.
+    pub posts: HashMap<String, crate::model::Post>,
     /// The size of the HD copy each photo or video has, by chat and message.
     pub hd_copies: HashMap<ChatId, HashMap<String, u64>>,
     /// How far each downloading attachment has got, by chat and message, as
@@ -176,6 +178,10 @@ pub struct Account {
     pub statuses_loaded: bool,
     /// The poster whose statuses the viewer shows, and where in them it is.
     pub status_viewer: Option<ChatId>,
+    /// The quoted status asked for from a chat, until the feed answers.
+    pub status_wanted: Option<String>,
+    /// Whether the viewer opened from a chat's quote, and closes back to it.
+    pub status_from_chat: bool,
     pub status_index: usize,
     /// The video statuses already asked for when the viewer reached them,
     /// so a post drawn every frame asks once.
@@ -297,6 +303,7 @@ impl Account {
             avatar_full_requests: HashSet::new(),
             avatar_revalidations: HashMap::new(),
             played_told: HashSet::new(),
+            posts: HashMap::new(),
             hd_copies: HashMap::new(),
             download_progress: HashMap::new(),
             uploads: Vec::new(),
@@ -352,6 +359,8 @@ impl Account {
             statuses: Vec::new(),
             statuses_loaded: false,
             status_viewer: None,
+            status_wanted: None,
+            status_from_chat: false,
             status_index: 0,
             status_videos_asked: std::collections::HashSet::new(),
             status_composing: false,

@@ -84,6 +84,14 @@ opens the full emoji picker. Hover over a reaction to see who added it; in
 released builds, clicking it adds that reaction or removes your own. When
 someone reacts to one of your messages, the chat moves to the top of the list.
 
+With **Settings > Chats > Show public posts** on, a link to a post on X, Instagram,
+TikTok, Reddit, Bluesky, Pixiv or YouTube has a **Show post** button that shows
+its picture and text in the message; clicking the post opens the link as it was
+sent. Links you write to those sites get the same preview. A helper site reads
+the post for ZapFast, so it learns which post you look at and your internet
+address. The list of helper sites under the switch can be edited. Private posts
+do not load, and videos show their picture only.
+
 A sticker or round video message sent as a reply shares one bubble with its
 quote, as in WhatsApp. On its own it has no bubble.
 
@@ -228,6 +236,11 @@ wire-format support and are not offered.
 Right-click one to take it out of Recent here and on your phone. A sticker
 you sent long ago may be gone from WhatsApp's servers: it joins Recent once
 you click it in its chat, which asks your phone for it again.
+**Settings > Appearance** sets how many the picker shows: up to 300 recent
+stickers, and as many favorites as you like.
+
+The button in the message box opens the tab you used last: emoji, GIFs or
+stickers, and stickers the first time.
 
 **Received** holds the stickers people sent you that are already
 downloaded, newest first, each once. Stickers already in Recent or
@@ -248,6 +261,11 @@ finds Café). Stickers carry the emojis they
 express in their metadata, as WhatsApp's own stickers do, and a pack you import
 keeps the ones its file lists.
 
+Click a sticker in a chat to see it large, with buttons to add it to favorites or
+to one of your packs, edit it, make your own, or open its pack.
+
+The pencil beside a pack's name renames it, and **Remove from this pack** in a
+sticker's right-click menu deletes that sticker from it.
 Right-click a sticker in the picker and pick **Edit tags…** to give it words or
 emojis of your own to be found by. They stay on this computer: people you send
 the sticker to do not see them.
@@ -594,7 +612,7 @@ yet.
 
 Voice messages play in the chat with a seekable waveform and the sender's
 picture; audio files show a
-music icon and a seek bar instead. Audio longer than an hour (less for a file with
+music icon instead, and their wave once downloaded. Audio longer than an hour (less for a file with
 more than two channels or above 48 kHz) does not play in ZapFast. Pausing releases the sound output so it can
 sleep; playing again resumes from the same position. The chip beside the seek bar, which
 takes the picture's place while a voice message plays or is paused,
@@ -786,7 +804,9 @@ sending it wider. If your phone has not sent its status privacy setting to
 this computer yet, or it excludes someone this computer cannot match to a
 contact yet, posting says so rather than guessing who may see it. To answer
 someone's status, write in **Reply privately** under it and press Enter: it goes
-to them as a private message that quotes the status.
+to them as a private message that quotes the status. In the chat, such a reply
+names the status it answers with its small picture, and clicking it opens the
+status while it is still up.
 
 ## Copying
 
@@ -1268,7 +1288,7 @@ In the chat view, Tab moves through the message input and its buttons, phone
 numbers in messages, chat search, the chat info panel, the message list, the
 rail, the chat list's header, search and the chat filters, then returns to the
 input. Shift+Tab goes back; hidden controls are skipped. Single messages,
-reactions and chat rows are not stops. The React, Reply and Forward buttons
+reactions and chat rows are not stops. The React and Reply buttons
 that appear beside a hovered message are for the pointer only; keyboard and
 screen-reader users reach them from the message menu. Alt+Up/Down switches
 conversations.

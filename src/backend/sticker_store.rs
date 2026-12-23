@@ -100,7 +100,7 @@ pub fn packs(root: &Path) -> Vec<StickerPack> {
                 return None;
             }
             let when = match &manifest {
-                Some(manifest) if manifest.local => manifest.created,
+                Some(manifest) if manifest.local || manifest.created > 0 => manifest.created,
                 _ => modified(&dir)
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |age| age.as_secs() as i64),
@@ -144,12 +144,50 @@ pub fn create_local_pack(root: &Path, name: &str, now: i64) -> Result<PathBuf, S
     Ok(dir)
 }
 
+/// Gives the pack in the folder `pack` another name. Its folder and files keep
+/// theirs, so tags and recent stickers still find them. An imported sticker
+/// also carries its pack's name, which people it is sent to can see.
+pub fn rename(pack: &Path, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("A pack needs a name".to_owned());
+    }
+    let mut manifest = read_manifest(pack).unwrap_or_else(|| Manifest {
+        // Writing here makes the folder look new; this keeps its place.
+        created: modified(pack)
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |age| age.as_secs() as i64),
+        ..Manifest::default()
+    });
+    name.clone_into(&mut manifest.name);
+    // A local pack's files are named by their content, which stays.
+    if !manifest.local {
+        for entry in std::fs::read_dir(pack)
+            .map_err(|error| error.to_string())?
+            .flatten()
+        {
+            let path = entry.path();
+            let named = std::fs::read(&path).ok().and_then(|bytes| {
+                let mut info = crate::sticker_meta::read(&bytes).unwrap_or_default();
+                name.clone_into(&mut info.pack_name);
+                crate::sticker_meta::write(&bytes, &info)
+            });
+            if let Some(bytes) = named {
+                std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+            }
+        }
+    }
+    write_manifest(pack, &manifest)
+}
+
 /// Files a sticker into a local pack under its content hash, or takes it out.
-/// Imported packs stay as they were imported.
+/// An imported pack takes none, but can lose one of its own.
 pub fn set_member(pack: &Path, sticker: &Path, member: bool) -> Result<(), String> {
-    let mut manifest = read_manifest(pack)
-        .filter(|manifest| manifest.local)
-        .ok_or("Only packs made in ZapFast can change")?;
+    let found = read_manifest(pack).filter(|manifest| manifest.local);
+    if found.is_none() && !member && sticker.parent() == Some(pack) && is_webp(sticker) {
+        return std::fs::remove_file(sticker).map_err(|error| error.to_string());
+    }
+    let mut manifest = found.ok_or("Only packs made in ZapFast can change")?;
     let bytes = std::fs::read(sticker).map_err(|error| error.to_string())?;
     let file = format!("{}.webp", content_hash(&bytes));
     let target = pack.join(&file);
@@ -244,6 +282,46 @@ mod tests {
         set_member(&pack, &copy, false).expect("removes");
         assert_eq!(packs(&packs_root)[0].stickers.len(), 1);
         assert!(cached.exists() && copy.exists());
+    }
+
+    /// An imported pack can be renamed, which its stickers say too, and lose
+    /// a sticker, while its folder and the other files keep their names.
+    #[test]
+    fn an_imported_pack_is_renamed_and_loses_a_sticker() {
+        let root = tempfile::tempdir().expect("temp");
+        let packs_root = root.path().join("packs");
+        let pack = packs_root.join("Frogs");
+        let mut webp = Vec::new();
+        image::DynamicImage::new_rgba8(2, 2)
+            .write_to(
+                &mut std::io::Cursor::new(&mut webp),
+                image::ImageFormat::WebP,
+            )
+            .expect("encodes");
+        let info = crate::sticker_meta::StickerInfo {
+            pack_name: "Frogs".into(),
+            emojis: vec!["🐸".into()],
+            ..Default::default()
+        };
+        let tagged = crate::sticker_meta::write(&webp, &info).expect("tagged");
+        let first = sticker(&pack, "000.webp", &tagged);
+        let second = sticker(&pack, "001.webp", &webp);
+        assert!(rename(&pack, "  ").is_err());
+        rename(&pack, " Toads ").expect("renames");
+        let listed = packs(&packs_root);
+        assert_eq!((listed[0].name.as_str(), &listed[0].dir), ("Toads", &pack));
+        assert!(!listed[0].local);
+        let read = crate::sticker_meta::read(&std::fs::read(&first).unwrap()).unwrap();
+        assert_eq!((read.pack_name, read.emojis), ("Toads".into(), info.emojis));
+        // One that said nothing before does now.
+        let read = crate::sticker_meta::read(&std::fs::read(&second).unwrap()).unwrap();
+        assert_eq!(read.pack_name, "Toads");
+        set_member(&pack, &second, false).expect("removes");
+        assert_eq!(packs(&packs_root)[0].stickers, [first]);
+        // Never a file from elsewhere.
+        let loose = sticker(root.path(), "x.webp", b"x");
+        assert!(set_member(&pack, &loose, false).is_err());
+        assert!(loose.exists());
     }
 
     #[test]

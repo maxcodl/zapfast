@@ -228,6 +228,14 @@ pub enum Command {
     /// [`Event::LinkPreview`]. A newer request replaces an unfinished one.
     FetchLinkPreview {
         url: String,
+        /// The page to read in place of `url`, for a public post.
+        page: Option<String>,
+    },
+    /// Reads the public post at `url` from `page`, as the reader asked;
+    /// answered by [`Event::Post`].
+    FetchPost {
+        url: String,
+        page: String,
     },
     SendLocation {
         chat: ChatId,
@@ -942,6 +950,10 @@ pub enum Command {
     },
     /// Chooses a picture to make a sticker from.
     PickStickerPicture,
+    /// Reads a sticker as the picture to make another one from.
+    EditSticker {
+        path: PathBuf,
+    },
     /// Internal: the chosen picture, its size, and whether it has see-through
     /// pixels; or an empty error when the choice was cancelled.
     StickerPicturePicked {
@@ -1002,6 +1014,11 @@ pub enum Command {
     },
     /// Creates an empty local sticker pack under the given name.
     CreateStickerPack {
+        name: String,
+    },
+    /// Gives a sticker pack another name, in its stickers' metadata too.
+    RenameStickerPack {
+        pack: PathBuf,
         name: String,
     },
     /// Files a sticker into a local pack by its content, or takes it out.
@@ -1402,6 +1419,11 @@ pub enum Event {
     LinkPreview {
         url: String,
         preview: Option<crate::model::ComposedPreview>,
+    },
+    /// What was read about the public post at `url`, if anything.
+    Post {
+        url: String,
+        post: Option<crate::model::ComposedPreview>,
     },
     InteractiveReplyState {
         chat: ChatId,

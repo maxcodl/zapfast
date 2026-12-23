@@ -692,6 +692,16 @@ pub struct ComposedPreview {
     pub thumbnail: Option<Vec<u8>>,
 }
 
+/// The public post behind a link in a message, once the reader asked for it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Post {
+    Loading,
+    /// With its picture's size in pixels.
+    Ready(ComposedPreview, Option<(u32, u32)>),
+    /// It is private, gone, or the site that reads it did not answer.
+    Failed,
+}
+
 impl Message {
     /// Whether WhatsApp also holds this row under an id it can be named by. A
     /// send still pending or failed here may never have reached it, and a
@@ -850,9 +860,18 @@ pub struct Quoted {
     /// Mentions in quoted text.
     #[serde(default)]
     pub mentions: Vec<MentionRef>,
+    /// The small picture of a quoted status, whose post no chat holds. Read
+    /// from the reply's own protobuf as it is shown, never stored again.
+    #[serde(skip)]
+    pub picture: Option<Vec<u8>>,
 }
 
 impl Quoted {
+    /// Whether this quotes a status update rather than a chat's message.
+    pub fn is_status(&self) -> bool {
+        self.chat.as_deref() == Some(STATUS_CHAT)
+    }
+
     /// `summary` with its content label in `locale`. A quote archived before
     /// `labelled` was kept translates a label it starts with.
     pub fn summary_in(&self, locale: crate::i18n::Locale) -> std::borrow::Cow<'_, str> {
@@ -1411,6 +1430,15 @@ pub enum GalleryKind {
 }
 
 impl Content {
+    /// Whether this is audio to show as a voice message: marked as one, sent
+    /// with a voice waveform, or in the format WhatsApp records them in. A
+    /// recording can arrive without the mark, and WhatsApp Web still draws it
+    /// as a voice message.
+    pub fn is_voice_message(&self) -> bool {
+        matches!(self, Self::Audio { media, voice_note, waveform, .. }
+            if *voice_note || !waveform.is_empty() || media.mime.contains("codecs=opus"))
+    }
+
     /// Whether a live location sent at `sent` has stopped by `now`: its
     /// sender ended it, or it has outlived the longest share.
     pub fn live_location_over(&self, sent: i64, now: i64) -> bool {
@@ -1571,12 +1599,8 @@ impl Content {
             Self::Video {
                 caption, gif, note, ..
             } => with_caption(video_label(*gif, *note), caption),
-            Self::Audio {
-                voice_note,
-                seconds,
-                ..
-            } => {
-                let label = if *voice_note {
+            Self::Audio { seconds, .. } => {
+                let label = if self.is_voice_message() {
                     "Voice message"
                 } else {
                     "Audio"
@@ -2349,10 +2373,12 @@ pub enum CallDirection {
 }
 
 /// The tabs of the picker above the composer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PickerTab {
     Emoji,
     Gifs,
+    #[default]
     Stickers,
 }
 
@@ -3074,6 +3100,8 @@ pub enum Action {
     ShowNewCall(bool),
     /// Opens one poster's statuses in the Updates page's viewer.
     OpenStatusSender(ChatId),
+    /// Opens the status a reply quotes, by its id, while it is still up.
+    OpenStatus(String),
     /// Closes the status viewer.
     CloseStatusViewer,
     /// Steps through the open poster's statuses.
@@ -3279,6 +3307,11 @@ pub enum Action {
         message: String,
         path: PathBuf,
     },
+    /// Reads the waveform of a downloaded clip that came without one.
+    ReadWaveform {
+        message: String,
+        path: PathBuf,
+    },
     /// Seeks to a fraction from 0 to 1 and starts playback.
     SeekVoice {
         message: String,
@@ -3408,6 +3441,8 @@ pub enum Action {
     /// Takes away the link preview above the composer, for its link only:
     /// the message goes without one.
     DismissLinkPreview,
+    /// Shows the public post behind this link in its message.
+    ShowPost(String),
     /// Starts selecting messages in the open chat with none picked yet.
     StartSelection,
     /// Adds a chat to the forwarding dialog's recipients or removes it,
@@ -3533,12 +3568,19 @@ pub enum Action {
     ShareStickerPack(PathBuf),
     /// Chooses a picture for the sticker maker.
     PickStickerPicture,
+    /// Opens a sticker in the sticker maker, to make another one from it.
+    EditSticker(PathBuf),
     /// Makes the drafted sticker, then sends it to the open chat or adds it
     /// to favorites.
     MakeSticker {
         send: bool,
     },
-    /// Files a sticker into a local pack, or takes it out of it.
+    /// Gives the sticker pack in this folder another name.
+    RenameStickerPack {
+        pack: PathBuf,
+        name: String,
+    },
+    /// Files a sticker into a local pack, or takes it out of its pack.
     SetStickerPack {
         pack: PathBuf,
         sticker: PathBuf,
@@ -3761,6 +3803,8 @@ pub enum Action {
     ImportFont,
     /// Draws the interface with another set of icons.
     SetIconPack(crate::settings::IconPack),
+    /// Wears another of the app's own icons.
+    SetAppIcon(crate::app_icon::AppIcon),
     /// Picks an SVG file to draw in place of one icon.
     ImportIcon(crate::theme::Icon),
     /// Picks SVG files that replace the icons they are named after.
@@ -4699,6 +4743,27 @@ mod tests {
         );
     }
 
+    /// Audio with a voice waveform, or recorded by WhatsApp, is a voice message
+    /// without the voice mark too; any other audio stays an audio file.
+    #[test]
+    fn unmarked_recordings_are_voice_messages() {
+        let audio = |waveform| Content::Audio {
+            media: media(),
+            seconds: Some(26),
+            voice_note: false,
+            waveform,
+        };
+        assert!(audio(vec![30; 64]).is_voice_message());
+        assert_eq!(audio(vec![30; 64]).summary(), "Voice message (0:26)");
+        assert!(!audio(Vec::new()).is_voice_message());
+        assert_eq!(audio(Vec::new()).summary(), "Audio (0:26)");
+        let mut recorded = audio(Vec::new());
+        if let Content::Audio { media, .. } = &mut recorded {
+            media.mime = "audio/ogg; codecs=opus".into();
+        }
+        assert!(recorded.is_voice_message());
+    }
+
     #[test]
     fn summaries_show_their_label_in_the_interface_language() {
         use crate::i18n::Locale;
@@ -4858,6 +4923,7 @@ mod tests {
     fn stored_summaries_translate_only_their_labels() {
         use crate::i18n::Locale;
         let quote = |labelled| Quoted {
+            picture: None,
             chat: None,
             id: "quoted".into(),
             sender: "ada@s.whatsapp.net".into(),

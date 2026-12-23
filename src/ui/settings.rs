@@ -5,12 +5,15 @@ use std::borrow::Cow;
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
 use crate::app::App;
+use crate::app_icon::AppIcon;
 use crate::calls::DeviceKind;
 use crate::chat_theme::ChatTheme;
 use crate::i18n::Locale;
 use crate::model::{Action, Dialog, Page};
 use crate::privacy::{PrivacyChoice, PrivacyKind};
-use crate::settings::{DeletedMark, Settings, ThemeChoice, WallpaperColor};
+use crate::settings::{
+    ALL_FAVORITES, DeletedMark, RECENT_STICKERS, Settings, ThemeChoice, WallpaperColor,
+};
 use crate::theme::{self, Icon, Palette};
 use crate::wallpaper;
 
@@ -526,6 +529,39 @@ fn sections(app: &App) -> Vec<Section> {
         },
     );
     appearance.row(
+        translated(locale, "Recent stickers"),
+        translated(locale, "How many recently sent stickers the picker shows."),
+        |ui, app| {
+            slider(
+                ui,
+                app,
+                "Recent stickers",
+                20..=RECENT_STICKERS,
+                10.0,
+                "",
+                |settings| &mut settings.recent_stickers,
+            );
+        },
+    );
+    appearance.row(
+        translated(locale, "Favorite stickers"),
+        translated(
+            locale,
+            "How many favorites the picker shows. The rest stay saved.",
+        ),
+        |ui, app| {
+            slider(
+                ui,
+                app,
+                "Favorite stickers",
+                50..=ALL_FAVORITES,
+                50.0,
+                "",
+                |settings| &mut settings.favorite_stickers,
+            );
+        },
+    );
+    appearance.row(
         translated(locale, "Icons"),
         translated(
             locale,
@@ -538,6 +574,7 @@ fn sections(app: &App) -> Vec<Section> {
             }
         },
     );
+    appearance.block(vec![translated(locale, "App icon")], app_icons);
     // macOS keeps its own traffic lights over ZapFast's headers.
     if cfg!(any(windows, target_os = "linux")) {
         appearance.switch(
@@ -666,6 +703,20 @@ fn sections(app: &App) -> Vec<Section> {
                     app.actions.push(Action::SettingsChanged);
                 }
             },
+        );
+    }
+    chats.toggle(
+        translated(locale, "Show public posts"),
+        translated(
+            locale,
+            "Show posts from X, Instagram, TikTok, Reddit, YouTube and others in the chat when you click Show post, and as the preview of links you write. The site that reads a post for ZapFast learns which post and your internet address. WhatsApp does not.",
+        ),
+        |settings| &mut settings.post_previews,
+    );
+    if app.settings.post_previews {
+        chats.block(
+            vec![translated(locale, "Sites posts are read from")],
+            post_sites,
         );
     }
     chats.row(
@@ -2346,6 +2397,74 @@ fn profile_field(
     response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))
 }
 
+/// The app's own icons side by side: a click wears one.
+fn app_icons(ui: &mut egui::Ui, app: &mut App) {
+    const SIDE: f32 = 44.0;
+    const RING: f32 = 5.0;
+    let palette = app.palette;
+    theme::text(
+        ui,
+        crate::i18n::gettext(app.locale, "App icon"),
+        theme::medium(14.0),
+        palette.text,
+    );
+    theme::paragraph(
+        ui,
+        crate::i18n::gettext(
+            app.locale,
+            "Shown in the window, the taskbar and the tray. Shortcuts keep the original.",
+        ),
+        theme::regular(12.5),
+        palette.secondary,
+    );
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        for icon in AppIcon::ALL {
+            let chosen = app.settings.app_icon == icon;
+            let label = icon.label(app.locale);
+            let (rect, response) =
+                ui.allocate_exact_size(Vec2::splat(SIDE + 2.0 * RING), Sense::click());
+            theme::reveal_focus(&response);
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::RadioButton,
+                    ui.is_enabled(),
+                    chosen,
+                    label.as_ref(),
+                )
+            });
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(egui::Id::unique(("app-icon", icon)), rect);
+            });
+            if ui.is_rect_visible(rect) {
+                if chosen || response.hovered() {
+                    let ring = if chosen {
+                        palette.accent
+                    } else {
+                        palette.outline
+                    };
+                    ui.painter().rect_stroke(
+                        rect,
+                        palette.rounded(f32::from(theme::RADIUS)),
+                        Stroke::new(2.0, ring),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                theme::app_icon(ui, icon, rect.center(), SIDE);
+            }
+            if response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(label)
+                .clicked()
+            {
+                app.actions.push(Action::SetAppIcon(icon));
+            }
+        }
+    });
+    ui.add_space(6.0);
+}
+
 /// The version, links to more about ZapFast, and who made it.
 fn about(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
@@ -2356,7 +2475,7 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
         ui.vertical(|ui| {
             theme::text(
                 ui,
-                format!("ZapFast {}", env!("CARGO_PKG_VERSION")),
+                format!("ZapFast {}", widgets::version()),
                 theme::semibold(16.0),
                 palette.text,
             );
@@ -2413,34 +2532,33 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
         .clicked()
         {
             app.actions
-                .push(Action::OpenUrl(env!("CARGO_PKG_REPOSITORY").to_owned()));
+                .push(Action::OpenUrl(widgets::SOURCE_URL.to_owned()));
         }
     });
     ui.add_space(14.0);
-    if widgets::credit(ui, &palette, app.locale) {
-        app.actions
-            .push(Action::OpenUrl(widgets::AUTHOR_URL.to_owned()));
+    if let Some(url) = widgets::credit(ui, &palette, app.locale) {
+        app.actions.push(Action::OpenUrl(url.to_owned()));
     }
 }
 
 /// A setting picked on a slider, with its value and `unit` beside it.
-fn slider(
+fn slider<Number: egui::emath::Numeric + std::fmt::Display>(
     ui: &mut egui::Ui,
     app: &mut App,
     label: &'static str,
-    range: std::ops::RangeInclusive<u8>,
+    range: std::ops::RangeInclusive<Number>,
     step: f64,
     unit: &str,
-    setting: fn(&mut crate::settings::Settings) -> &mut u8,
+    setting: fn(&mut crate::settings::Settings) -> &mut Number,
 ) {
     let label = crate::i18n::gettext(app.locale, label);
     let mut value = *setting(&mut app.settings);
-    let shown = theme::text(
-        ui,
-        format!("{value}{unit}"),
-        theme::medium(13.5),
-        app.palette.text,
-    );
+    let written = if value.to_f64() == f64::from(ALL_FAVORITES) {
+        crate::i18n::gettext(app.locale, "All").into_owned()
+    } else {
+        format!("{value}{unit}")
+    };
+    let shown = theme::text(ui, written, theme::medium(13.5), app.palette.text);
     // The number and the slider together are as wide as a menu.
     let track = MENU_WIDTH - shown.rect.width() - ui.spacing().item_spacing.x;
     ui.spacing_mut().slider_width = track.min(ui.available_width());
@@ -2450,13 +2568,55 @@ fn slider(
             .show_value(false),
     );
     theme::reveal_focus(&response);
-    response.widget_info(|| {
-        egui::WidgetInfo::slider(ui.is_enabled(), f64::from(value), label.as_ref())
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), value.to_f64(), label.as_ref()));
     if response.changed() {
         *setting(&mut app.settings) = value;
         app.actions.push(Action::SettingsChanged);
     }
+}
+
+/// The list of sites public posts are read from, one a line.
+fn post_sites(ui: &mut egui::Ui, app: &mut App) {
+    let palette = app.palette;
+    let label = crate::i18n::gettext(app.locale, "Sites posts are read from");
+    theme::text(ui, label.as_ref(), theme::medium(14.0), palette.text);
+    widgets::rich_text(
+        ui,
+        &crate::i18n::gettext(
+            app.locale,
+            "One per line: the site, =, and the site that reads its posts. Change one that stops working.",
+        ),
+        theme::regular(12.5),
+        palette.secondary,
+    );
+    ui.add_space(6.0);
+    let response = ui.add(
+        egui::TextEdit::multiline(&mut app.settings.post_sites)
+            .font(theme::regular(13.0))
+            .text_color(palette.text)
+            .desired_rows(4)
+            .desired_width(f32::INFINITY),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, label.as_ref()));
+    let mut changed = response.changed();
+    ui.add_space(4.0);
+    let reset = crate::i18n::gettext(app.locale, "Reset");
+    let differs = app.settings.post_sites != crate::posts::SITES;
+    if ui
+        .add_enabled_ui(differs, |ui| {
+            theme::soft_button(ui, &palette, None, &reset, false)
+        })
+        .inner
+        .clicked()
+    {
+        app.settings.post_sites = crate::posts::SITES.to_owned();
+        changed = true;
+    }
+    if changed {
+        app.actions.push(Action::SettingsChanged);
+    }
+    ui.add_space(6.0);
 }
 
 /// The Custom title bar switch. Turning it over replaces the window, so it

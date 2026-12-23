@@ -4,6 +4,7 @@
 //! light and dark theme colors.
 
 pub mod icons;
+pub mod shipped;
 pub mod typeface;
 
 use egui::{Color32, CornerRadius, Response, Sense, Stroke, Vec2};
@@ -1337,16 +1338,21 @@ pub fn circle_button(
 /// Draws the app's mark as it ships: the lit disc and the ink bubble of
 /// `packaging/icons/zapfast.svg`, rendered once per pixel size.
 pub fn mark(ui: &egui::Ui, center: egui::Pos2, diameter: f32) {
+    app_icon(ui, crate::app_icon::AppIcon::worn(), center, diameter);
+}
+
+/// Draws one of the app's icons, as [`mark`] draws the one it wears.
+pub fn app_icon(ui: &egui::Ui, icon: crate::app_icon::AppIcon, center: egui::Pos2, diameter: f32) {
     let ctx = ui.ctx();
     let pixels = (diameter * ctx.pixels_per_point()).round().max(1.0) as usize;
-    let id = egui::Id::unique(("zapfast-mark", pixels));
+    let id = egui::Id::unique(("zapfast-mark", icon, pixels));
     let texture = match ctx.data_mut(|data| data.get_temp::<egui::TextureHandle>(id)) {
         Some(texture) => texture,
         None => {
-            let rgba = crate::util::app_icon_rgba(pixels);
+            let rgba = crate::util::icon_rgba(icon, pixels);
             let image = egui::ColorImage::from_rgba_unmultiplied([pixels, pixels], &rgba);
             let texture = ctx.load_texture(
-                format!("zapfast-mark-{pixels}"),
+                format!("zapfast-mark-{icon:?}-{pixels}"),
                 image,
                 egui::TextureOptions::LINEAR,
             );

@@ -121,6 +121,8 @@ pub struct Player {
     stretching: Option<Stretching>,
     /// Generated waveforms for clips that did not include one.
     bars: HashMap<String, Vec<u8>>,
+    /// The clip whose waveform is being read before it plays, one at a time.
+    reading: Option<(String, BarsSlot)>,
     /// Message whose clip just played to its end, waiting to be taken.
     finished: Option<String>,
 }
@@ -154,6 +156,8 @@ impl Drop for Stretching {
 
 type StretchedSlot = Arc<Mutex<Option<Arc<Vec<f32>>>>>;
 
+type BarsSlot = Arc<Mutex<Option<Vec<u8>>>>;
+
 struct Decoding {
     message: String,
     /// Requested start position after decoding, from 0 to 1.
@@ -173,6 +177,7 @@ impl Player {
             stretches: Vec::new(),
             stretching: None,
             bars: HashMap::new(),
+            reading: None,
             finished: None,
         }
     }
@@ -441,8 +446,42 @@ impl Player {
         self.bars.get(message).map(Vec::as_slice)
     }
 
+    /// Whether [`Player::read_bars`] is free for another clip.
+    pub fn can_read_bars(&self) -> bool {
+        self.reading.is_none()
+    }
+
+    /// Reads the waveform of a clip that did not include one, in the
+    /// background. One that cannot be read stays flat until it plays.
+    pub fn read_bars(&mut self, message: String, path: PathBuf) {
+        if self.reading.is_some() || self.bars.contains_key(&message) {
+            return;
+        }
+        let slot = BarsSlot::default();
+        let thread_slot = Arc::clone(&slot);
+        let waker = self.waker.clone();
+        let spawned = std::thread::Builder::new()
+            .name("voice-waveform".to_owned())
+            .spawn(move || {
+                let bars = file_bars(&path).unwrap_or_else(|_| vec![12; voice::BARS]);
+                *thread_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(bars);
+                waker.wake();
+            });
+        if spawned.is_ok() {
+            self.reading = Some((message, slot));
+        }
+    }
+
     /// Handles completed decodes and finished playback once per frame.
     pub fn poll(&mut self) -> Result<(), String> {
+        let bars = self
+            .reading
+            .as_ref()
+            .and_then(|(_, slot)| slot.lock().unwrap_or_else(|p| p.into_inner()).take());
+        if let Some(bars) = bars {
+            let (message, _) = self.reading.take().expect("just seen");
+            self.bars.entry(message).or_insert(bars);
+        }
         let decoded = self.decoding.as_ref().and_then(|decoding| {
             decoding
                 .slot
@@ -457,9 +496,7 @@ impl Player {
                 return Err("The clip is empty".to_owned());
             }
             let samples = Arc::new(samples);
-            self.bars
-                .entry(message.clone())
-                .or_insert_with(|| voice::waveform(&samples));
+            self.bars.insert(message.clone(), voice::waveform(&samples));
             self.loaded = Some(Loaded {
                 message,
                 buffer: Arc::clone(&samples),
@@ -611,6 +648,41 @@ fn clip_length(samples: usize) -> Duration {
     Duration::from_secs_f64(samples as f64 / f64::from(voice::RATE))
 }
 
+/// rodio's decoder on a file.
+fn open_decoder(path: &Path) -> Result<rodio::Decoder<std::io::BufReader<std::fs::File>>, String> {
+    let file =
+        std::fs::File::open(path).map_err(|error| format!("Could not read the audio: {error}"))?;
+    // From a file, so the decoder knows its length and may seek: an M4A whose
+    // index (moov) follows its audio, as many recorders write it, needs both.
+    rodio::Decoder::try_from(file).map_err(|error| format!("Could not decode the audio: {error}"))
+}
+
+/// The waveform of a file, read as it decodes: a song's samples would take
+/// tens of megabytes, and only a loudness per few milliseconds is kept.
+fn file_bars(path: &Path) -> Result<Vec<u8>, String> {
+    if path.extension().is_some_and(|kind| kind == "ogg")
+        && let Ok(bytes) = std::fs::read(path)
+        && let Ok(bars) = voice::file_waveform(&bytes)
+    {
+        return Ok(bars);
+    }
+    let decoder = open_decoder(path)?;
+    let channels = usize::from(decoder.channels().get());
+    let window = (decoder.sample_rate().get() as usize / 100 * channels).max(1);
+    let limit = voice::RATE as usize * 2 * voice::LONGEST_CLIP_SECONDS as usize;
+    let mut loudness = Vec::new();
+    let (mut sum, mut count) = (0.0f32, 0usize);
+    for sample in decoder.take(limit) {
+        sum += sample * sample;
+        count += 1;
+        if count == window {
+            loudness.push((sum / count as f32).sqrt());
+            (sum, count) = (0.0, 0);
+        }
+    }
+    Ok(voice::waveform(&loudness))
+}
+
 /// Decodes a file to mono 48 kHz samples. OGG/Opus uses `voice`; other
 /// supported formats use rodio.
 fn decode_file(path: &Path) -> Result<Vec<f32>, String> {
@@ -621,12 +693,7 @@ fn decode_file(path: &Path) -> Result<Vec<f32>, String> {
     {
         return Ok(samples);
     }
-    let file =
-        std::fs::File::open(path).map_err(|error| format!("Could not read the audio: {error}"))?;
-    // From a file, so the decoder knows its length and may seek: an M4A whose
-    // index (moov) follows its audio, as many recorders write it, needs both.
-    let decoder = rodio::Decoder::try_from(file)
-        .map_err(|error| format!("Could not decode the audio: {error}"))?;
+    let decoder = open_decoder(path)?;
     let channels = decoder.channels().get();
     let rate = decoder.sample_rate().get();
     // As for OGG/Opus, the decoded length is bounded, not the file's. The
@@ -1116,6 +1183,53 @@ pub fn recording_path(dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An audio file's waveform comes from the file itself, before it plays.
+    #[test]
+    fn a_files_waveform_is_read_without_playing_it() {
+        let dir = tempfile::tempdir().expect("temp");
+        let path = dir.path().join("song.wav");
+        // Two seconds of 8 kHz stereo, loud and then a quarter as loud.
+        let samples = (0..32_000u32).map(|i| if i < 16_000 { 20_000i16 } else { 5_000 });
+        let mut wav = b"RIFF".to_vec();
+        wav.extend(64_036u32.to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(8_000u32.to_le_bytes());
+        wav.extend(32_000u32.to_le_bytes());
+        wav.extend(4u16.to_le_bytes());
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend(64_000u32.to_le_bytes());
+        wav.extend(samples.flat_map(i16::to_le_bytes));
+        std::fs::write(&path, wav).expect("written");
+        let mut player = Player::new(Waker::default());
+        player.read_bars("song".to_owned(), path);
+        assert!(!player.can_read_bars(), "one at a time");
+        let started = Instant::now();
+        while player.bars("song").is_none() && started.elapsed() < Duration::from_secs(10) {
+            player.poll().expect("polls");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let bars = player.bars("song").expect("read");
+        assert_eq!((bars.len(), bars[0], bars[45]), (voice::BARS, 100, 25));
+        assert_eq!(player.status("song").state, State::Idle, "nothing plays");
+        // A voice recording's, however long, is close to its samples' own.
+        let tone: Vec<f32> = (0..voice::RATE as usize * 8)
+            .map(|i| (i as f32 * 0.05).sin() * if i < 192_000 { 0.8 } else { 0.2 })
+            .collect();
+        let bars = voice::file_waveform(&voice::encode(&tone).expect("encodes")).expect("read");
+        assert!(bars[10] > 90 && (20..30).contains(&bars[50]), "{bars:?}");
+        // One that cannot be read is flat, and not asked for again.
+        player.read_bars("gone".to_owned(), dir.path().join("gone.mp3"));
+        while !player.can_read_bars() && started.elapsed() < Duration::from_secs(20) {
+            player.poll().expect("polls");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(player.bars("gone"), Some(&[12; voice::BARS][..]));
+    }
 
     #[test]
     fn a_low_rate_file_is_bounded_by_its_time_not_its_samples() {

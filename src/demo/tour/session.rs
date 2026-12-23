@@ -70,7 +70,7 @@ pub fn respond(app: &mut App) {
                 app.poll_voting.remove(&(chat, message));
             }
             // No network offline: only the sample's own site has a card.
-            Command::FetchLinkPreview { url } => {
+            Command::FetchLinkPreview { url, .. } => {
                 let preview = link_preview(&url);
                 app.link_preview_arrived(url, preview);
             }
@@ -380,6 +380,7 @@ fn quote(app: &App, chat: &str, target: crate::model::ReplyTarget) -> Option<Quo
         .get(target.source_chat(chat))?
         .message(&target.id)?;
     Some(Quoted {
+        picture: None,
         labelled: Some(row.content.labelled()),
         chat: target.chat,
         sender: row.sender.clone(),

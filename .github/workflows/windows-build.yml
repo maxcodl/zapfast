@@ -1,4 +1,5 @@
 name: Release build
+run-name: ${{ inputs.version && format('Release {0}', inputs.version) || 'Trial build' }}
 
 # This fork's own release for Windows and Linux: the tests and the apps, side by
 # side, then published. It runs only when started by hand, from the Actions page
@@ -22,6 +23,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RELEASE: ${{ inputs.version || 'test' }}
+  # The version the About page shows; empty for a trial build.
+  ZAPFAST_RELEASE: ${{ inputs.version }}
 
 jobs:
   test:
@@ -149,10 +152,58 @@ jobs:
             timeout 20 xvfb-run -a -s "-screen 0 1280x900x24" "$app" || status=$?
           test "$status" -eq 124
 
+  # The one-line installer on the systems people use: it installs, and finds
+  # every library the app needs.
+  linux-installs:
+    needs: linux
+    name: installs on ${{ matrix.image }}
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debian:12
+            libraries: apt-get update && apt-get install -y --no-install-recommends curl gawk libasound2 libpipewire-0.3-0 libgl1
+          - image: ubuntu:24.04
+            libraries: apt-get update && apt-get install -y --no-install-recommends curl gawk libasound2t64 libpipewire-0.3-0t64 libgl1
+          - image: fedora:latest
+            libraries: dnf install -y tar gzip gawk alsa-lib pipewire-libs libglvnd-glx
+          - image: archlinux:latest
+            libraries: pacman -Syu --noconfirm alsa-lib libpipewire libglvnd
+          - image: opensuse/tumbleweed:latest
+            libraries: zypper -n install tar gzip gawk curl libasound2 libpipewire-0_3-0 libglvnd
+    steps:
+      - run: ${{ matrix.libraries }}
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: zapfast-linux
+      - run: |
+          ZAPFAST_ARCHIVE="$(ls "$PWD"/ZapFast-*-linux.tar.gz)" sh ./install.sh
+          "$HOME/.local/bin/zapfast" --version
+
+  # What the installer runs on NixOS. Nothing waits for it: NixOS builds from
+  # the repository, not from the release.
+  nix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: wimpysworld/nothing-but-nix@v12
+      - uses: cachix/install-nix-action@v32
+      - uses: nix-community/cache-nix-action@v7
+        with:
+          primary-key: nix-x86_64-linux-${{ hashFiles('**/flake.lock') }}
+          restore-prefixes-first-match: nix-x86_64-linux-
+      - run: nix build .#default
+      - run: ./result/bin/zapfast --version
+
   # Only a build whose tests passed is published. The tag is the bare version:
   # one starting with "v" would run the upstream release workflow.
   release:
-    needs: [test, app, linux, linux-starts]
+    needs: [test, app, linux, linux-starts, linux-installs]
     if: github.ref == 'refs/heads/main' && inputs.version != ''
     runs-on: ubuntu-latest
     permissions:

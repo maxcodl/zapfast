@@ -153,6 +153,9 @@ fn now_millis() -> i64 {
 /// How many recent sticker messages to search for a sticker's references.
 const REFERENCE_SEARCH: usize = 2000;
 
+/// How many stickers the Recent shelf holds.
+const RECENT_SHELF: usize = crate::settings::RECENT_STICKERS as usize;
+
 /// How many stickers others sent the Received shelf holds.
 const RECEIVED_SHELF: usize = 200;
 
@@ -395,7 +398,8 @@ impl Worker {
                 }
             }
         }
-        match self.archive.recent_stickers(80, true) {
+        // With the same headroom for one sent often as Received has below.
+        match self.archive.recent_stickers(RECENT_SHELF * 4, true) {
             Ok(rows) => {
                 for sticker in rows {
                     let hash = archived_hash(&sticker);
@@ -407,6 +411,7 @@ impl Worker {
             Err(error) => log::warn!("could not list stickers: {error}"),
         }
         list.sort_by_key(|(when, _, _)| std::cmp::Reverse(*when));
+        list.truncate(RECENT_SHELF);
         self.recent_hashes = list
             .iter()
             .map(|(_, path, hash)| (path.clone(), hash.clone()))
@@ -1188,7 +1193,15 @@ impl Worker {
         else {
             return;
         };
-        let publisher = self.me_name.clone().unwrap_or_default();
+        // The author its stickers name, as an imported pack's do, else us.
+        let publisher = pack
+            .stickers
+            .first()
+            .and_then(|path| crate::sticker_meta::read(&std::fs::read(path).ok()?))
+            .map(|info| info.publisher)
+            .filter(|author| !author.is_empty())
+            .or_else(|| self.me_name.clone())
+            .unwrap_or_default();
         let commands = self.commands.clone();
         let media = self.dirs.media_cache_dir();
         let me = self.me();

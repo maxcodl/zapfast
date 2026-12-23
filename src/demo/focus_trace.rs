@@ -1178,8 +1178,9 @@ fn the_pickers_open_without_a_window_frame() {
     assert!(trace.last().name.contains("Emoji"), "{}", trace.last().name);
     let press = tap(&mut trace, "Enter", egui::Key::Enter, egui::Modifiers::NONE);
     assert!(trace.app.picker.is_some());
-    trace.assert_clean(press, "the emoji picker");
-    assert_eq!(trace.last().name, "TextInput \"Search emoji\"");
+    // It opens on the stickers until another tab is used.
+    trace.assert_clean(press, "the sticker picker");
+    assert_eq!(trace.last().name, "TextInput \"Search by emoji, word, o\"");
     let from = tap(
         &mut trace,
         "Escape",
@@ -1198,6 +1199,7 @@ fn replying_to(target: usize) -> App {
     let conversation = app.conversations.get_mut(&chat).expect("its messages");
     let quoted = conversation.messages[target].clone();
     conversation.messages[399].quoted = Some(crate::model::Quoted {
+        picture: None,
         labelled: None,
         chat: None,
         id: quoted.id.clone(),

@@ -11,7 +11,7 @@ use std::path::Path;
 use crate::app::App;
 use crate::image_preview::PreviewState;
 use crate::model::MediaItem;
-use crate::model::{Action, Dialog};
+use crate::model::{Action, Dialog, PickerTab, StickerShelf};
 use crate::theme::{self, Icon};
 
 use super::conversation::thumbnail_uri;
@@ -1534,6 +1534,13 @@ const STICKER_LABEL_GAP: f32 = 12.0;
 /// Animated frames are decoded at most 320 pixels wide, so this stays sharp.
 const STICKER_VIEW_SIDE: f32 = 300.0;
 
+/// Height of each row under the sticker, its gap included.
+const STICKER_ROW: f32 = 36.0;
+/// The rows are left out rather than shrink the sticker below this side.
+const STICKER_ROWS_SIDE: f32 = 160.0;
+/// Least width of a card with rows.
+const STICKER_ROWS_WIDTH: f32 = 220.0;
+
 /// Shows a sticker on a square card over the chat. A click on the sticker,
 /// the backdrop, or Escape closes it.
 pub fn show_sticker(app: &mut App, ctx: &egui::Context) {
@@ -1558,7 +1565,42 @@ pub fn show_sticker(app: &mut App, ctx: &egui::Context) {
     // The publisher goes first, then the name, before the button would leave
     // a very short window.
     labels.truncate(sticker_lines(viewport, labels.len()));
-    let side = sticker_side(viewport, labels.len());
+    // What else can be done with it, as on the phone, where there is room
+    // without making the sticker small. Lottie stickers take none of it.
+    let lottie = preview
+        .path()
+        .extension()
+        .is_some_and(|extension| extension == "was");
+    let mut more = Vec::new();
+    if !lottie {
+        more.push((Icon::Plus, "Add to sticker pack", None));
+        if !preview.animated() {
+            let edit = Action::EditSticker(preview.path().to_owned());
+            more.push((Icon::Pencil, "Edit", Some(edit)));
+        }
+        more.push((
+            Icon::Image,
+            "Create your own",
+            Some(Action::PickStickerPicture),
+        ));
+        let pack = preview
+            .pack_name()
+            .and_then(|name| app.sticker_packs.iter().find(|pack| pack.name == name));
+        if let Some(pack) = pack {
+            let shelf = StickerShelf::Pack(pack.dir.clone());
+            more.push((
+                Icon::Sticker,
+                "View sticker pack",
+                Some(Action::SelectStickerShelf(shelf)),
+            ));
+        }
+    }
+    let mut room = more.len() as f32 * STICKER_ROW;
+    if sticker_side(viewport - vec2(0.0, room), labels.len()) < STICKER_ROWS_SIDE {
+        more.clear();
+        room = 0.0;
+    }
+    let side = sticker_side(viewport - vec2(0.0, room), labels.len());
     let card = Frame::new()
         .fill(palette.overlay)
         .stroke(Stroke::new(1.0, palette.outline))
@@ -1569,7 +1611,12 @@ pub fn show_sticker(app: &mut App, ctx: &egui::Context) {
         .frame(card)
         .backdrop_color(palette.shadow)
         .show(ctx, |ui| {
-            ui.set_width(side);
+            // The rows under a sticker shrunk to fit still need their width.
+            ui.set_width(if more.is_empty() {
+                side
+            } else {
+                side.max(STICKER_ROWS_WIDTH)
+            });
             ui.vertical_centered(|ui| {
                 // A click on the sticker closes the card, as Escape does. It
                 // only takes clicks: focusable, it would be a nameless first
@@ -1605,11 +1652,7 @@ pub fn show_sticker(app: &mut App, ctx: &egui::Context) {
                 }
                 // Favorites sync still assumes WebP media. Never advertise
                 // it for native .was stickers until that protocol path exists.
-                if preview
-                    .path()
-                    .extension()
-                    .is_some_and(|extension| extension == "was")
-                {
+                if lottie {
                     return;
                 }
                 let (icon, label, action) = match favorite {
@@ -1625,17 +1668,84 @@ pub fn show_sticker(app: &mut App, ctx: &egui::Context) {
                     ),
                 };
                 let label = crate::i18n::gettext(app.locale, label);
-                let button = theme::soft_button(ui, &palette, Some(icon), &label, false);
-                ui.ctx()
-                    .data_mut(|data| data.insert_temp(sticker_favorite_id(), button.rect));
-                if button.clicked() {
-                    app.actions.push(action);
+                let favorite = |app: &mut App, ui: &mut egui::Ui| {
+                    let button = theme::soft_button(ui, &palette, Some(icon), &label, false);
+                    ui.ctx()
+                        .data_mut(|data| data.insert_temp(sticker_favorite_id(), button.rect));
+                    if button.clicked() {
+                        app.actions.push(action);
+                    }
+                };
+                if more.is_empty() {
+                    favorite(app, ui);
+                    return;
                 }
+                // One under another, their icons in a column.
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    favorite(app, ui);
+                    for (icon, label, action) in more {
+                        sticker_row(ui, app, &preview, icon, label, action);
+                    }
+                });
             });
         });
     if response.should_close() {
         app.actions.push(Action::CloseStickerPreview);
     }
+}
+
+/// One thing to do with the sticker shown large. Without an action it lists
+/// the packs made here to file it in.
+fn sticker_row(
+    ui: &mut egui::Ui,
+    app: &mut App,
+    preview: &crate::image_preview::StickerPreview,
+    icon: Icon,
+    label: &'static str,
+    action: Option<Action>,
+) {
+    let palette = app.palette;
+    let text = crate::i18n::gettext(app.locale, label);
+    let button = theme::soft_button(ui, &palette, Some(icon), &text, false);
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(sticker_row_id(label), button.rect));
+    if let Some(action) = action {
+        if button.clicked() {
+            app.actions.push(Action::CloseStickerPreview);
+            if matches!(action, Action::SelectStickerShelf(_))
+                && app.picker != Some(PickerTab::Stickers)
+            {
+                app.actions.push(Action::TogglePicker(PickerTab::Stickers));
+            }
+            app.actions.push(action);
+        }
+        return;
+    }
+    fastframe_ui::Menu::new().show(&button, |ui| {
+        let mut filed = None;
+        for pack in app.sticker_packs.iter().filter(|pack| pack.local) {
+            let member = preview.is_in(pack);
+            let check = member.then_some(Icon::Check);
+            if super::menu::item(ui, check, &pack.name) {
+                filed = Some(Action::SetStickerPack {
+                    pack: pack.dir.clone(),
+                    sticker: preview.path().to_owned(),
+                    member: !member,
+                });
+            }
+        }
+        app.actions.extend(filed);
+        let new = crate::i18n::gettext(app.locale, "New pack…");
+        if super::menu::item(ui, Some(Icon::Plus), &new) {
+            app.actions.push(Action::CloseStickerPreview);
+            if app.picker != Some(PickerTab::Stickers) {
+                app.actions.push(Action::TogglePicker(PickerTab::Stickers));
+            }
+            app.actions
+                .push(Action::SelectStickerShelf(StickerShelf::Add));
+        }
+    });
 }
 
 /// The speaker over an audio sticker's large view, as on its bubble.
@@ -1663,6 +1773,11 @@ fn sticker_sound_badge(ui: &mut egui::Ui, app: &mut App, message: &str, rect: eg
 /// The sticker view's `Modal`, the layer it is drawn on.
 pub(crate) fn sticker_modal_id() -> egui::Id {
     egui::Id::unique("sticker-preview")
+}
+
+/// Where a row under the sticker shown large was drawn, for tests.
+pub fn sticker_row_id(label: &str) -> egui::Id {
+    egui::Id::unique(("sticker-preview-row", label))
 }
 
 /// Where the sticker preview's favorite button was drawn, for tests.

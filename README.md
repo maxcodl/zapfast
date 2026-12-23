@@ -49,14 +49,22 @@ Dutch, French, German, Indonesian, Italian, Javanese, Polish, Portuguese
 | **Sticker search and packs:** find stickers by emoji, word or pack, and add whole packs. | **Icon packs:** thin, bold, rounded or filled icons, or your own SVG files. |
 
 - **WhatsApp's look:** its bubble shape, voice messages, message box and chat list icons.
+- **App icons:** ten to choose from, for the window, the taskbar and the tray.
 - **Downloads by themselves,** with a switch in Settings and a choice for each chat.
 - **All your media in one window,** with documents and links from every chat.
 - **PDF and Office files** open inside the app.
+- **Public posts in the chat:** see posts from X, Instagram, TikTok and others, if you turn it on.
 - **Scheduled messages as reminders:** ZapFast tells you when it is time, and you press Send.
 - **Deleted messages** can stay on your PC, marked the way you choose.
 - **Smooth motion:** messages slide into place, and lists, buttons and pages move gently.
 
 The pictures here show made-up sample chats.
+
+### Themes
+
+Five themes of its own come with it, Citron, Espresso, Evergreen, Sagebrush and
+Verdigris, beside Catppuccin, Dracula, Nord, Rose Pine and more. Pick one in
+**Settings > Appearance > Theme**.
 
 ### More colours for your themes
 
@@ -124,7 +132,20 @@ Quit ZapFast from its tray icon before you update. Your chats, settings and
 linked phone stay as they are. Windows may warn about an unknown app, because
 these builds are not signed: choose **More info**, then **Run anyway**.
 
-For Linux, macOS, or the official Windows app, use the original project's
+### Linux
+
+From version 1.2, on 64-bit Linux, run this in a terminal. Run it again to update:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/maxcodl/zapfast/main/install.sh | sh
+```
+
+It installs ZapFast for you alone, without `sudo`, on Debian 12, Ubuntu 24.04,
+Fedora, Arch, openSUSE and others as new. On NixOS it has Nix build ZapFast,
+which can take a long time the first time. Calls, the microphone, the tray icon
+and notifications are not tried on a real Linux desktop yet.
+
+For macOS, or the original apps for Windows and Linux, use the original project's
 [Download page](https://zapfast.rocks/download/).
 
 ## Link your phone

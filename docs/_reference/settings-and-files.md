@@ -144,6 +144,9 @@ name or description, in the interface language or in English.
   Nunito Bold, or a popular one installed here, such as Calibri. **Import
   font…** adds a TTF or OTF file of your own, with its bold when that file is
   beside it, and keeps a copy in the `fonts` folder next to the settings.
+- **App icon**: the icon ZapFast wears in the window, the taskbar and the tray:
+  the original, or a speech bubble on one of ten coloured tiles. The program
+  file and its shortcuts keep the original.
 - **Icons**: ready-made packs (bold and thin versions of the built-in icons,
   Tabler, Phosphor, Material, Fluent and Solar), and your own SVG in place of any icon,
   including the window buttons of the custom title bar. Several files at once
@@ -310,7 +313,7 @@ Settings opens.
   background; restarting stays your choice. Package managers and Flatpak update
   ZapFast themselves.
 - **Proxy**: for the WhatsApp connection, media, profile pictures, GIF search,
-  Signal sticker imports, link previews for the messages you write, and update
+  Signal sticker imports, link previews for the messages you write, public posts if you turn them on, and update
   checks. It accepts `socks5h://host:port` (the proxy resolves names, as Tor
   expects), `socks5://host:port`, and `http://host:port`, each with an optional
   `user:password@`; a bare `host:port` is an HTTP proxy. Changing it reconnects

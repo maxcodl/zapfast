@@ -8,12 +8,21 @@ use std::time::Duration;
 use crate::model::{ComposedPreview, LinkPreview};
 
 const USER_AGENT: &str = concat!("ZapFast/", env!("CARGO_PKG_VERSION"));
+/// Sites that describe a post answer only programs that say they show
+/// previews, and send any other on to the post itself.
+const POST_USER_AGENT: &str = concat!(
+    "ZapFast/",
+    env!("CARGO_PKG_VERSION"),
+    " (link preview; like Discordbot/2.0)"
+);
 /// Page and picture together.
 const TOTAL_TIME: Duration = Duration::from_secs(5);
 const MAX_PAGE: usize = 512 * 1024;
 const MAX_IMAGE: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
-const THUMB_SIDE: u32 = 300;
+pub(super) const THUMB_SIDE: u32 = 300;
+/// The long side of a post's picture, shown across its message.
+pub(super) const POST_SIDE: u32 = 900;
 const MIN_SIDE: u32 = 16;
 /// The widest or tallest picture worth decoding, and the most memory its
 /// decoder may ask for.
@@ -349,9 +358,9 @@ pub(super) fn literal_host_allowed(url: &reqwest::Url) -> bool {
     }
 }
 
-/// Shrink a picture to at most 300 px on its long side and encode it as JPEG.
+/// Shrink a picture to at most `side` px on its long side and encode it as JPEG.
 /// Pictures too small to be worth showing, and anything undecodable, give `None`.
-pub(super) fn thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn thumbnail(bytes: &[u8], side: u32) -> Option<Vec<u8>> {
     // A small file can claim a huge picture: the header's size is checked
     // against the limits when the decoder is made, before any pixel is read.
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
@@ -367,8 +376,8 @@ pub(super) fn thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     // `thumbnail` would also enlarge a small picture.
-    let image = if image.width() > THUMB_SIDE || image.height() > THUMB_SIDE {
-        image.thumbnail(THUMB_SIDE, THUMB_SIDE)
+    let image = if image.width() > side || image.height() > side {
+        image.thumbnail(side, side)
     } else {
         image
     };
@@ -433,10 +442,10 @@ fn proxy_url_for_preview(url: &str) -> String {
     }
 }
 
-fn client(url: &reqwest::Url) -> Option<reqwest::Client> {
+fn client(url: &reqwest::Url, agent: &str) -> Option<reqwest::Client> {
     crate::proxy::https_ready();
     let mut builder = reqwest::Client::builder()
-        .user_agent(USER_AGENT)
+        .user_agent(agent)
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() > MAX_REDIRECTS || !literal_host_allowed(attempt.url()) {
                 attempt.stop()
@@ -463,37 +472,52 @@ fn client(url: &reqwest::Url) -> Option<reqwest::Client> {
 /// Read the page at `url` and, if it describes itself, its picture. Only the
 /// linked site is contacted. Gives `None` on any failure or when the page says
 /// nothing; nothing about the link is logged.
-pub(super) async fn fetch(url: String) -> Option<ComposedPreview> {
-    tokio::time::timeout(TOTAL_TIME, fetch_inner(url))
+///
+/// A public post is read from `page` instead, and still named by its `url`.
+pub(super) async fn fetch(url: String, page: Option<String>, side: u32) -> Option<ComposedPreview> {
+    tokio::time::timeout(TOTAL_TIME, fetch_inner(url, page, side))
         .await
         .ok()
         .flatten()
 }
 
-async fn fetch_inner(url: String) -> Option<ComposedPreview> {
+async fn fetch_inner(url: String, page: Option<String>, side: u32) -> Option<ComposedPreview> {
     // The preview names the address that was asked for, not where it led.
     let requested = crate::safety::preview_url(&url)?;
-    let parsed = reqwest::Url::parse(&requested).ok()?;
+    let agent = if page.is_some() {
+        POST_USER_AGENT
+    } else {
+        USER_AGENT
+    };
+    let parsed = reqwest::Url::parse(page.as_deref().unwrap_or(&requested)).ok()?;
     if !literal_host_allowed(&parsed) {
         return None;
     }
-    let client = client(&parsed)?;
+    let client = client(&parsed, agent)?;
 
     let response = client.get(parsed).send().await.ok()?;
     if !response.status().is_success() {
         return None;
     }
-    let is_html = response
+    let kind = response
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value
-                .trim_start()
-                .to_ascii_lowercase()
-                .starts_with("text/html")
+        .unwrap_or_default()
+        .trim_start()
+        .to_ascii_lowercase();
+    // Some answer with the post's picture itself.
+    if page.is_some() && kind.starts_with("image/") {
+        return Some(ComposedPreview {
+            preview: LinkPreview {
+                url: requested,
+                title: None,
+                description: None,
+            },
+            thumbnail: Some(read_image(response, side).await?),
         });
-    if !is_html {
+    }
+    if !kind.starts_with("text/html") {
         return None;
     }
     let base = response.url().clone();
@@ -508,7 +532,7 @@ async fn fetch_inner(url: String) -> Option<ComposedPreview> {
     }
 
     let thumbnail = match meta.image.as_deref() {
-        Some(image) => fetch_image(&client, image).await,
+        Some(image) => fetch_image(&client, image, side).await,
         None => None,
     };
     Some(ComposedPreview {
@@ -521,7 +545,7 @@ async fn fetch_inner(url: String) -> Option<ComposedPreview> {
     })
 }
 
-async fn fetch_image(client: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
+async fn fetch_image(client: &reqwest::Client, url: &str, side: u32) -> Option<Vec<u8>> {
     let url = reqwest::Url::parse(url).ok()?;
     // A literal address skips the resolver, so check it here.
     if !literal_host_allowed(&url) {
@@ -531,11 +555,15 @@ async fn fetch_image(client: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
     if !response.status().is_success() {
         return None;
     }
+    read_image(response, side).await
+}
+
+async fn read_image(response: reqwest::Response, side: u32) -> Option<Vec<u8>> {
     let (bytes, truncated) = read_body(response, MAX_IMAGE).await?;
     if truncated {
         return None;
     }
-    tokio::task::spawn_blocking(move || thumbnail(&bytes))
+    tokio::task::spawn_blocking(move || thumbnail(&bytes, side))
         .await
         .ok()
         .flatten()
@@ -769,13 +797,13 @@ mod tests {
 
     #[test]
     fn thumbnail_shrinks_to_300() {
-        let out = thumbnail(&png(1200, 600)).unwrap();
+        let out = thumbnail(&png(1200, 600), THUMB_SIDE).unwrap();
         assert_eq!(decoded(&out), (image::ImageFormat::Jpeg, 300, 150));
     }
 
     #[test]
     fn thumbnail_keeps_small() {
-        let out = thumbnail(&png(200, 100)).unwrap();
+        let out = thumbnail(&png(200, 100), THUMB_SIDE).unwrap();
         assert_eq!(decoded(&out), (image::ImageFormat::Jpeg, 200, 100));
     }
 
@@ -784,16 +812,16 @@ mod tests {
         let clear = image::RgbaImage::from_pixel(100, 100, image::Rgba([0, 0, 0, 0]));
         let mut png = std::io::Cursor::new(Vec::new());
         clear.write_to(&mut png, image::ImageFormat::Png).unwrap();
-        let out = thumbnail(png.get_ref()).unwrap();
+        let out = thumbnail(png.get_ref(), THUMB_SIDE).unwrap();
         let pixel = image::load_from_memory(&out).unwrap().to_rgb8()[(50, 50)];
         assert!(pixel.0.iter().all(|&c| c > 240), "{pixel:?}");
     }
 
     #[test]
     fn thumbnail_rejects_garbage_and_pixels() {
-        assert_eq!(thumbnail(b"not an image"), None);
-        assert_eq!(thumbnail(&png(1, 1)), None);
-        assert_eq!(thumbnail(&png(15, 400)), None);
+        assert_eq!(thumbnail(b"not an image", THUMB_SIDE), None);
+        assert_eq!(thumbnail(&png(1, 1), THUMB_SIDE), None);
+        assert_eq!(thumbnail(&png(15, 400), THUMB_SIDE), None);
     }
 
     /// The CRC-32 a PNG chunk carries over its type and data.
@@ -821,21 +849,26 @@ mod tests {
     fn thumbnail_refuses_huge_claims_before_decoding() {
         let started = std::time::Instant::now();
         let small = png(100, 100);
-        assert_eq!(thumbnail(&png_claiming(&small, 60000, 60000)), None);
+        assert_eq!(
+            thumbnail(&png_claiming(&small, 60000, 60000), THUMB_SIDE),
+            None
+        );
         // A real picture over the cap is refused too.
-        assert_eq!(thumbnail(&png(8193, 20)), None);
-        assert_eq!(thumbnail(&png(20, 8193)), None);
-        assert!(thumbnail(&png(8192, 20)).is_some());
+        assert_eq!(thumbnail(&png(8193, 20), THUMB_SIDE), None);
+        assert_eq!(thumbnail(&png(20, 8193), THUMB_SIDE), None);
+        assert!(thumbnail(&png(8192, 20), THUMB_SIDE).is_some());
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     #[tokio::test]
     async fn fetch_refuses_local_without_network() {
         for url in ["http://127.0.0.1:9/", "http://printer.local/"] {
-            let result =
-                tokio::time::timeout(std::time::Duration::from_millis(100), fetch(url.into()))
-                    .await
-                    .expect("refused before any connection");
+            let result = tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                fetch(url.into(), None, THUMB_SIDE),
+            )
+            .await
+            .expect("refused before any connection");
             assert!(result.is_none(), "{url}");
         }
     }

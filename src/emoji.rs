@@ -13,7 +13,7 @@
 use egui::text::LayoutJob;
 use egui::{Pos2, Rect, TextFormat};
 
-pub use fastframe_emoji::{PLACEHOLDER, only_emoji};
+pub use fastframe_emoji::PLACEHOLDER;
 
 /// Noto Color Emoji, behind the platform's font.
 const BUNDLED: &[u8] = include_bytes!("../assets/fonts/NotoColorEmoji.ttf");
@@ -80,6 +80,42 @@ pub fn prewarm<'a>(ctx: &egui::Context, clusters: impl IntoIterator<Item = &'a s
     fastframe_emoji::prewarm(ctx, clusters);
 }
 
+/// `text` with every old symbol that has an emoji picture, such as the plain
+/// heart phones send for a status's quick reaction, asking for that picture,
+/// as WhatsApp draws them. One that asks to stay text does.
+fn pictured(text: &str) -> std::borrow::Cow<'_, str> {
+    let symbol = |c: char| ('\u{2600}'..='\u{27BF}').contains(&c);
+    if !text.contains(symbol) {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len() + 3);
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        out.push(c);
+        let settled = rest.peek().is_some_and(|next| {
+            matches!(
+                next,
+                '\u{FE0E}' | '\u{FE0F}' | '\u{200D}' | '\u{1F3FB}'..='\u{1F3FF}'
+            )
+        });
+        let mut buffer = [0; 4];
+        let alone: &str = c.encode_utf8(&mut buffer);
+        if symbol(c)
+            && !settled
+            && !fastframe_emoji::is_emoji(alone)
+            && emojis::get(alone).is_some()
+        {
+            out.push('\u{FE0F}');
+        }
+    }
+    out.into()
+}
+
+/// How many emoji a text holds when it holds nothing else but spaces.
+pub fn only_emoji(text: &str) -> Option<usize> {
+    fastframe_emoji::only_emoji(&pictured(text))
+}
+
 /// Appends text with placeholders and records their emoji sequences.
 pub fn append(
     ui: &egui::Ui,
@@ -89,7 +125,7 @@ pub fn append(
     format: &TextFormat,
 ) -> usize {
     setup();
-    fastframe_emoji::append(ui, job, placements, text, format)
+    fastframe_emoji::append(ui, job, placements, &pictured(text), format)
 }
 
 /// Paints one emoji over `rect`, or its text when no font draws it.
@@ -248,5 +284,16 @@ mod tests {
         assert_eq!(only_emoji("😂"), Some(1));
         assert_eq!(only_emoji("😂 🙏"), Some(2));
         assert_eq!(only_emoji("ok 😂"), None);
+        // The heart as phones send it, without asking for its picture.
+        assert_eq!(only_emoji("\u{2764}"), Some(1));
+        assert_eq!(pictured("I \u{2764} it"), "I \u{2764}\u{FE0F} it");
+        for kept in [
+            "\u{2764}\u{FE0E}",
+            "\u{2764}\u{FE0F}",
+            "done \u{2713}",
+            "plain",
+        ] {
+            assert_eq!(pictured(kept), kept);
+        }
     }
 }

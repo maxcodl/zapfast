@@ -339,6 +339,7 @@ pub fn import_archive(path: &Path, packs: &Path) -> Result<String, String> {
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|error| format!("This file is not a sticker archive: {error}"))?;
     let mut title: Option<String> = None;
+    let mut author = String::new();
     let mut listed: Vec<(String, Vec<String>)> = Vec::new();
     let mut pictures: Vec<(String, Vec<u8>)> = Vec::new();
     let mut budget = MAX_ARCHIVE_BYTES;
@@ -360,6 +361,10 @@ pub fn import_archive(path: &Path, packs: &Path) -> Result<String, String> {
             if !text.is_empty() {
                 title = Some(text);
             }
+            continue;
+        }
+        if name.ends_with("author.txt") {
+            author = String::from_utf8_lossy(&bytes).trim().to_owned();
             continue;
         }
         if name.ends_with("contents.json") {
@@ -391,23 +396,26 @@ pub fn import_archive(path: &Path, packs: &Path) -> Result<String, String> {
         .into_iter()
         .filter_map(|(name, bytes)| {
             let emojis = rank(&name).map_or(&[][..], |index| &listed[index].1);
-            Some(tagged(webp_bytes(bytes)?, &title, emojis))
+            Some(tagged(webp_bytes(bytes)?, &title, &author, emojis))
         })
         .collect();
     write_pack(packs, &title, files)
 }
 
-/// A sticker with its pack's name and `emojis` in its metadata, where the
+/// A sticker with its pack's name, author and `emojis` in its metadata, where the
 /// search and WhatsApp look for them. Unchanged without emojis.
-fn tagged(bytes: Vec<u8>, pack: &str, emojis: &[String]) -> Vec<u8> {
+fn tagged(bytes: Vec<u8>, pack: &str, author: &str, emojis: &[String]) -> Vec<u8> {
     if emojis.is_empty() {
         return bytes;
     }
-    let info = crate::sticker_meta::StickerInfo {
+    let mut info = crate::sticker_meta::StickerInfo {
         pack_name: pack.to_owned(),
         emojis: emojis.to_vec(),
         ..crate::sticker_meta::read(&bytes).unwrap_or_default()
     };
+    if !author.is_empty() {
+        author.clone_into(&mut info.publisher);
+    }
     crate::sticker_meta::write(&bytes, &info).unwrap_or(bytes)
 }
 
@@ -461,7 +469,7 @@ pub fn extract_whatsapp_pack(
             .find(|(listed, _)| *listed == file)
             .map(|(_, emojis)| emojis.clone())
             .unwrap_or_default();
-        let bytes = tagged(bytes, name, &emojis);
+        let bytes = tagged(bytes, name, "", &emojis);
         let path = dir.join(format!("{index:03}.webp"));
         std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
         written.push(path);
@@ -519,7 +527,31 @@ pub fn pack_art(first: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     Some((cover, thumbnail))
 }
 
-/// Writes pack images to a new directory named after the title.
+/// The pack in `packs` holding just the stickers in `part`, added before
+/// their emojis were kept: adding it again gives it those, not a copy.
+fn untagged_copy(packs: &Path, part: &[Vec<u8>]) -> Option<PathBuf> {
+    let mut same = std::fs::read_dir(packs).ok()?.flatten().filter(|pack| {
+        let mut lacking = false;
+        let count = std::fs::read_dir(pack.path()).map_or(0, |files| files.flatten().count());
+        count == part.len()
+            && part.iter().enumerate().all(|(index, new)| {
+                let Ok(old) = std::fs::read(pack.path().join(format!("{index:03}.webp"))) else {
+                    return false;
+                };
+                if old == *new {
+                    return true;
+                }
+                lacking = true;
+                crate::sticker_meta::emojis(&old).is_empty()
+                    && crate::sticker_meta::read(new)
+                        .and_then(|info| crate::sticker_meta::write(&old, &info))
+                        .is_some_and(|old| old == *new)
+            })
+            && lacking
+    });
+    same.next().map(|pack| pack.path())
+}
+
 /// Writes `files` as a pack, or as several numbered ones where they are more
 /// than one holds, and returns the first one's name.
 fn write_pack(packs: &Path, title: &str, files: Vec<Vec<u8>>) -> Result<String, String> {
@@ -528,7 +560,10 @@ fn write_pack(packs: &Path, title: &str, files: Vec<Vec<u8>>) -> Result<String, 
     }
     let mut first = None;
     for part in files.chunks(PACK_LIMIT) {
-        let dir = unique_pack_dir(packs, title)?;
+        let dir = match untagged_copy(packs, part) {
+            Some(dir) => dir,
+            None => unique_pack_dir(packs, title)?,
+        };
         for (index, bytes) in part.iter().enumerate() {
             std::fs::write(dir.join(format!("{index:03}.webp")), bytes)
                 .map_err(|error| format!("Could not write the sticker pack: {error}"))?;
@@ -787,6 +822,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A pack added before its emojis were kept gets them, and its author,
+    /// when it is added again, under the same file names.
+    #[test]
+    fn adding_a_pack_again_tags_the_stickers_already_there() {
+        let folder = tempfile::tempdir().expect("temp");
+        let packs = folder.path().join("packs");
+        let old = packs.join("Frogs");
+        std::fs::create_dir_all(&old).expect("dirs");
+        std::fs::write(old.join("000.webp"), still(3)).expect("written");
+        std::fs::write(old.join("001.webp"), still(4)).expect("written");
+        let contents = r#"{"sticker_packs":[{"stickers":[
+            {"image_file":"a.webp","emojis":["🐸"]},
+            {"image_file":"b.webp","emojis":["😀"]}]}]}"#;
+        let entries = [
+            ("title.txt".to_owned(), b"Frogs".to_vec()),
+            ("author.txt".to_owned(), b"Max".to_vec()),
+            ("contents.json".to_owned(), contents.as_bytes().to_vec()),
+            ("a.webp".to_owned(), still(3)),
+            ("b.webp".to_owned(), still(4)),
+        ];
+        let archive = archive_of(&folder.path().join("in"), &entries);
+        assert_eq!(import_archive(&archive, &packs).expect("imports"), "Frogs");
+        assert_eq!(std::fs::read_dir(&packs).expect("lists").count(), 1);
+        let first = std::fs::read(old.join("000.webp")).expect("reads");
+        let info = crate::sticker_meta::read(&first).expect("tagged");
+        assert_eq!(
+            (info.emojis, info.publisher),
+            (vec!["🐸".into()], "Max".into())
+        );
+    }
+
     fn archive_of(root: &Path, entries: &[(String, Vec<u8>)]) -> PathBuf {
         let _ = std::fs::remove_dir_all(root);
         std::fs::create_dir_all(root).expect("dirs");
@@ -900,6 +966,11 @@ mod tests {
         let mut all = std::collections::HashMap::new();
         let mut wrong = Vec::new();
         for file in &files {
+            // Kept where asked, as adding each one in the picker would.
+            if let Some(packs) = std::env::var_os("ZAPFAST_PACKS_TO") {
+                import_archive(file, Path::new(&packs)).expect("imports");
+                continue;
+            }
             // One at a time, so a folder of them does not fill the disk.
             let root = tempfile::tempdir().expect("a folder");
             let named = file.file_name().expect("a name").to_string_lossy();

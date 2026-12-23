@@ -139,6 +139,14 @@ fn attachment_limit_text(locale: crate::i18n::Locale) -> String {
     .into_owned()
 }
 
+/// A picture to make a sticker from: its file, size, and whether any of it is
+/// see-through.
+fn sticker_picture(path: PathBuf) -> Result<(PathBuf, u32, u32, bool), String> {
+    let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+    let (width, height, transparent) = super::sticker_maker::inspect(&bytes)?;
+    Ok((path, width, height, transparent))
+}
+
 /// Why a sticker or a picture could not be made, imported or kept, said in
 /// the interface's language. The maker, the editor and the importer name
 /// their reasons in English, since they have no language; a reason that
@@ -565,10 +573,14 @@ async fn download_attachment(
 }
 
 /// Puts a sticker already on this computer at `path`, under a name of its own
-/// until it is whole.
+/// until it is whole. Both names share one file where the disk allows it: a
+/// favorite sent a hundred times would otherwise be stored a hundred times.
 async fn copy_sticker(from: &Path, path: &Path) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         tokio::fs::create_dir_all(dir).await?;
+    }
+    if tokio::fs::hard_link(from, path).await.is_ok() {
+        return Ok(());
     }
     let part = path.with_extension("copying");
     tokio::fs::copy(from, &part).await?;
@@ -901,8 +913,14 @@ impl Drop for Staged {
 /// being written (hidden `.part` files) are left out.
 pub(crate) fn measure_media(dir: &Path) -> io::Result<crate::model::StorageStats> {
     let mut stats = crate::model::StorageStats::default();
+    let mut shared = HashSet::new();
     walk_media(dir, &mut |path, metadata| {
-        stats.add(path, metadata.len());
+        // Stickers sharing a file (`share_sticker_files`) have its exact time.
+        let again = path.extension().is_some_and(|kind| kind == "webp")
+            && metadata
+                .modified()
+                .is_ok_and(|time| !shared.insert((metadata.len(), time)));
+        stats.add(path, if again { 0 } else { metadata.len() });
         Ok(())
     })?;
     Ok(stats)
@@ -945,6 +963,47 @@ fn walk_media(
         }
     }
     Ok(())
+}
+
+/// Gives stickers in the media cache `dir` that hold the same picture one
+/// file between them, under each of their names. Every message keeps a file of
+/// its own name, so a favorite used to fill the disk with copies. Only what
+/// arrived since the last run, whose time a file beside `dir` keeps, is read.
+fn share_sticker_files(dir: &Path) -> io::Result<()> {
+    let record = dir.with_file_name(".stickers-shared");
+    let last = std::fs::metadata(&record).and_then(|file| file.modified());
+    let last = last.ok();
+    let mut sizes: HashMap<u64, (bool, Vec<PathBuf>)> = HashMap::new();
+    walk_media(dir, &mut |path, metadata| {
+        if path.extension().is_some_and(|kind| kind == "webp") {
+            let group = sizes.entry(metadata.len()).or_default();
+            group.0 |= last.is_none_or(|last| metadata.modified().is_ok_and(|time| time >= last));
+            group.1.push(path.to_owned());
+        }
+        Ok(())
+    })?;
+    for (_, paths) in sizes.into_values().filter(|(new, _)| *new) {
+        let mut firsts: HashMap<String, PathBuf> = HashMap::new();
+        for path in paths {
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let hash = super::sticker_store::content_hash(&bytes);
+            let Some(first) = firsts.get(&hash) else {
+                firsts.insert(hash, path);
+                continue;
+            };
+            // The name moves to the shared file in one step, or stays as it
+            // is: on another disk, or while something has the file open.
+            let staging = path.with_file_name(".sharing.part");
+            if std::fs::hard_link(first, &staging).is_ok() {
+                let _ = std::fs::rename(&staging, &path);
+                // Left over where the two already were one file.
+                let _ = std::fs::remove_file(&staging);
+            }
+        }
+    }
+    std::fs::write(record, b"")
 }
 
 /// Whether `path` is a download still being written.
@@ -1482,6 +1541,7 @@ pub async fn run(
         presence_subscribed: HashSet::new(),
         download_folder: None,
         cleaned_download_folders: HashSet::new(),
+        sticker_uploads: Arc::default(),
         keep_chats_archived: true,
         keep_deleted: false,
         scheduled_enabled: false,
@@ -1569,6 +1629,12 @@ pub async fn run(
     // file never is: a favourite fetched when the process died would
     // otherwise stay there forever, this folder having no other sweep.
     discard_attachment_staging(&worker.dirs.saved_sticker_dir());
+    let media = worker.dirs.media_cache_dir();
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) = share_sticker_files(&media) {
+            log::warn!("could not share repeated stickers: {error}");
+        }
+    });
     worker.start_bot().await;
     let mut wa_events = wa_events;
     let mut tick = tokio::time::interval(link_watch::CHECK_INTERVAL);
@@ -2117,6 +2183,8 @@ struct Worker {
     download_folder: Option<PathBuf>,
     /// Clean each chosen root once, before this worker can start downloads there.
     cleaned_download_folders: HashSet<PathBuf>,
+    /// Stickers uploaded in this run, so sending one again needs no upload.
+    sticker_uploads: StickerUploads,
     /// Settings' "Keep chats archived", for an account whose phone has not
     /// sent its own. Off, a new message unarchives its chat here, as the
     /// phone does; WhatsApp sends no mutation for it.
@@ -2578,6 +2646,13 @@ impl Worker {
         {
             return;
         }
+        match &mut event {
+            Event::Messages { messages, .. } => self.picture_status_quotes(messages),
+            Event::Incoming { message, .. } | Event::MessageUpdated(message) => {
+                self.picture_status_quotes(std::slice::from_mut(&mut **message));
+            }
+            _ => {}
+        }
         // Ahead of the messages, so they are drawn with their HD mark at once.
         let messages = match &event {
             Event::Messages { messages, .. } => messages.as_slice(),
@@ -2600,6 +2675,35 @@ impl Worker {
         }
         let _ = self.events.send(event);
         self.waker.wake();
+    }
+
+    /// Gives each reply to a status the small picture of its post: the one
+    /// the reply carries, else the post's own while it is still kept.
+    fn picture_status_quotes(&self, messages: &mut [Message]) {
+        for message in messages {
+            let Some(quoted) = message
+                .quoted
+                .as_mut()
+                .filter(|quoted| quoted.is_status() && quoted.picture.is_none())
+            else {
+                continue;
+            };
+            let decode = |raw: Vec<u8>| wa::Message::decode_from_slice(&raw).ok();
+            let reply = self.archive.raw(&message.chat, &message.id).ok().flatten();
+            quoted.picture = reply
+                .and_then(decode)
+                .and_then(|reply| {
+                    let context = context_of(reply.base_message())?;
+                    thumbnail_of(context.quoted_message.as_option()?.base_message())
+                })
+                .or_else(|| self.status_picture(&quoted.id));
+        }
+    }
+
+    /// The small picture a kept status carries.
+    fn status_picture(&self, id: &str) -> Option<Vec<u8>> {
+        let raw = self.archive.status_raw(id).ok()??;
+        thumbnail_of(wa::Message::decode_from_slice(&raw).ok()?.base_message())
     }
 
     /// The size of the HD copy waiting for a photo or video not downloaded
@@ -7119,6 +7223,7 @@ impl Worker {
         let summary = self.pn_tokens(&summary);
         let mentions = self.quote_mentions(&summary, listed);
         Some(Quoted {
+            picture: None,
             labelled,
             chat: context
                 .remote_jid
@@ -8453,7 +8558,8 @@ impl Worker {
                 mentions,
                 preview,
             } => self.send_text(chat, text, quoting, mentions, preview),
-            Command::FetchLinkPreview { url } => self.fetch_link_preview(url),
+            Command::FetchLinkPreview { url, page } => self.fetch_link_preview(url, page),
+            Command::FetchPost { url, page } => self.fetch_post(url, page),
             Command::SendLocation {
                 chat,
                 latitude,
@@ -9313,13 +9419,17 @@ impl Worker {
                         )
                         .pick_file()
                     {
-                        Some(path) => std::fs::read(&path)
-                            .map_err(|error| error.to_string())
-                            .and_then(|bytes| super::sticker_maker::inspect(&bytes))
-                            .map(|(width, height, transparent)| (path, width, height, transparent)),
+                        Some(path) => sticker_picture(path),
                         // Ignore file-picker cancellation.
                         None => Err(String::new()),
                     };
+                    let _ = commands.send(Command::StickerPicturePicked { result });
+                });
+            }
+            Command::EditSticker { path } => {
+                let commands = self.commands.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = sticker_picture(path);
                     let _ = commands.send(Command::StickerPicturePicked { result });
                 });
             }
@@ -9854,6 +9964,15 @@ impl Worker {
                         crate::i18n::gettext(self.locale, "Could not create the pack: {error}")
                             .replace("{error}", &sticker_failure(self.locale, &error)),
                     )),
+                }
+            }
+            Command::RenameStickerPack { pack, name } => {
+                let root = self.packs_dir();
+                if pack.starts_with(&root) && pack != root {
+                    if let Err(error) = super::sticker_store::rename(&pack, &name) {
+                        log::warn!("could not rename a sticker pack: {error}");
+                    }
+                    self.emit_stickers();
                 }
             }
             Command::SetStickerPack {
@@ -11007,6 +11126,7 @@ impl Worker {
         // mention for display from the archived message.
         silence_everyone(&mut context);
         let shown = Quoted {
+            picture: None,
             labelled: Some(row.content.labelled()),
             chat: (source != chat).then(|| source.to_owned()),
             mentions: row.mentions.clone(),
@@ -11043,6 +11163,7 @@ impl Worker {
             &wa::Message::decode_from_slice(&raw).ok()?,
         );
         let shown = Quoted {
+            picture: self.status_picture(id),
             labelled: Some(status.content.labelled()),
             chat: Some(crate::model::STATUS_CHAT.to_owned()),
             mentions: Vec::new(),
@@ -11189,7 +11310,19 @@ impl Worker {
 
     /// Reads the page behind a link for the composer, replacing a fetch still
     /// running. Nothing is fetched while the phone has previews disabled.
-    fn fetch_link_preview(&mut self, url: String) {
+    /// The reader clicked for this post, so it is read whatever the phone
+    /// says about previews made on their own.
+    fn fetch_post(&mut self, url: String, page: String) {
+        let events = self.events.clone();
+        let waker = self.waker.clone();
+        tokio::spawn(async move {
+            let post = link_preview::fetch(url.clone(), Some(page), link_preview::POST_SIDE).await;
+            let _ = events.send(Event::Post { url, post });
+            waker.wake();
+        });
+    }
+
+    fn fetch_link_preview(&mut self, url: String, page: Option<String>) {
         if let Some(previous) = self.preview_fetch.take() {
             previous.abort();
         }
@@ -11200,7 +11333,7 @@ impl Worker {
         let events = self.events.clone();
         let waker = self.waker.clone();
         self.preview_fetch = Some(tokio::spawn(async move {
-            let preview = link_preview::fetch(url.clone()).await;
+            let preview = link_preview::fetch(url.clone(), page, link_preview::THUMB_SIDE).await;
             let _ = events.send(Event::LinkPreview { url, preview });
             waker.wake();
         }));
@@ -11781,9 +11914,13 @@ impl Worker {
     }
 
     /// Starts waiting background downloads, [`BACKGROUND_DOWNLOADS`] at a
-    /// time. They wait while there is no connection.
+    /// time. They wait while there is no connection, and while the server
+    /// asked to slow down.
     fn pump_background(&mut self) {
-        while self.client.is_some() && self.background_running.len() < BACKGROUND_DOWNLOADS {
+        while self.client.is_some()
+            && self.sticker_pace.open(Instant::now())
+            && self.background_running.len() < BACKGROUND_DOWNLOADS
+        {
             let Some(key) = self.background_waiting.pop_front() else {
                 return;
             };
@@ -12329,6 +12466,15 @@ impl Worker {
         // The next one starts through a command below, not from here, where
         // a run of instant failures would nest.
         let background = self.background_running.remove(&key);
+        if background
+            && let Err(error) = &result
+            && sticker_pace::rate_limited(error)
+        {
+            log::warn!("automatic downloads paused: the server asked to slow down");
+            self.sticker_pace.limited(Instant::now());
+            self.sticker_resume = true;
+            self.background_waiting.push_front(key.clone());
+        }
         // Its HD copy arrived while the standard one was on its way.
         let upgrade = (card.is_none() && self.hd_upgrades.remove(&key) && result.is_ok())
             .then(|| key.clone());
@@ -12419,6 +12565,7 @@ impl Worker {
         if self.sticker_resume && self.sticker_pace.open(Instant::now()) {
             self.sticker_resume = false;
             self.fetch_missing_stickers();
+            self.pump_background();
         }
     }
 
@@ -13830,14 +13977,38 @@ impl Worker {
         let dir = self.dirs.media_cache_dir();
         let me = self.me();
         let locale = self.locale;
+        let uploads = Arc::clone(&self.sticker_uploads);
+        let events = self.events.clone();
+        let waker = self.waker.clone();
 
         tokio::spawn(async move {
             let outcome = async {
                 let bytes = tokio::fs::read(&path)
                     .await
                     .map_err(|error| error.to_string())?;
-                let prepared = prepare_sticker(&client, bytes).await?;
-                quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote).await
+                let prepared = prepare_sticker(bytes.clone()).await?;
+                let (row, raw) =
+                    quoted_outbound(&client, &chat, &me, &dir, prepared, None, Vec::new(), quote)
+                        .await?;
+                // It is in the chat at once, and goes out when it is uploaded.
+                let _ = events.send(Event::Messages {
+                    chat: chat.clone(),
+                    messages: vec![row.clone()],
+                    older: false,
+                    complete: false,
+                });
+                waker.wake();
+                match upload_sticker(&client, bytes, &uploads).await {
+                    Ok(upload) => Ok((row, uploaded_sticker(&raw, upload)?)),
+                    Err(error) => {
+                        let _ = events.send(Event::MessageDeleted {
+                            chat: chat.clone(),
+                            id: row.id,
+                        });
+                        waker.wake();
+                        Err(error)
+                    }
+                }
             }
             .await;
             match outcome {
@@ -13948,6 +14119,8 @@ impl Worker {
             None => None,
         };
         let (Some(client), Some(jid)) = (self.client.clone(), Self::jid_of(&chat)) else {
+            // A sticker is on screen before it is uploaded: nothing sends it.
+            self.emit(Event::MessageDeleted { chat, id: row.id });
             self.emit(Event::Error(
                 crate::i18n::gettext(self.locale, "Not connected to WhatsApp").into_owned(),
             ));
@@ -16006,8 +16179,71 @@ async fn prepare_document(
     })
 }
 
-/// Uploads a WebP sticker and builds its message without a library builder.
-async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, String> {
+/// Where stickers were uploaded, by the SHA-256 of the file: messages that
+/// hold only the upload's fields.
+type StickerUploads = Arc<std::sync::Mutex<HashMap<[u8; 32], wa::message::StickerMessage>>>;
+
+/// How long an uploaded sticker is sent again without a new upload. WhatsApp
+/// keeps media for weeks, so a day is well inside that.
+const STICKER_UPLOAD_KEPT: i64 = 24 * 60 * 60;
+
+/// Uploads a sticker, or answers with this run's own recent upload of it.
+async fn upload_sticker(
+    client: &Client,
+    bytes: Vec<u8>,
+    uploads: &StickerUploads,
+) -> Result<wa::message::StickerMessage, String> {
+    use sha2::Digest;
+    let hash: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+    let fresh = crate::util::now() - STICKER_UPLOAD_KEPT;
+    let kept = {
+        let mut uploads = uploads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        uploads.retain(|_, upload| upload.media_key_timestamp.is_some_and(|at| at > fresh));
+        uploads.get(&hash).cloned()
+    };
+    if let Some(upload) = kept {
+        return Ok(upload);
+    }
+    let upload = client
+        .upload(bytes, MediaType::Sticker, UploadOptions::default())
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut place = wa::message::StickerMessage::default();
+    place.url = Some(upload.url);
+    place.direct_path = Some(upload.direct_path);
+    place.media_key = Some(upload.media_key.to_vec());
+    place.file_enc_sha256 = Some(upload.file_enc_sha256.to_vec());
+    place.file_sha256 = Some(upload.file_sha256.to_vec());
+    place.file_length = Some(upload.file_length);
+    place.media_key_timestamp = Some(upload.media_key_timestamp);
+    uploads
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(hash, place.clone());
+    Ok(place)
+}
+
+/// The prepared sticker message `raw`, naming where its file was uploaded.
+fn uploaded_sticker(raw: &[u8], place: wa::message::StickerMessage) -> Result<Vec<u8>, String> {
+    let mut message = wa::Message::decode_from_slice(raw).map_err(|error| error.to_string())?;
+    let sticker = message
+        .sticker_message
+        .as_option_mut()
+        .ok_or_else(|| "not a sticker".to_owned())?;
+    sticker.url = place.url;
+    sticker.direct_path = place.direct_path;
+    sticker.media_key = place.media_key;
+    sticker.file_enc_sha256 = place.file_enc_sha256;
+    sticker.file_sha256 = place.file_sha256;
+    sticker.file_length = place.file_length;
+    sticker.media_key_timestamp = place.media_key_timestamp;
+    Ok(message.encode_to_vec())
+}
+
+/// Reads a WebP sticker and builds its message, still without the upload.
+async fn prepare_sticker(bytes: Vec<u8>) -> Result<Prepared, String> {
     let (animated, width, height) = tokio::task::spawn_blocking({
         let bytes = bytes.clone();
         move || {
@@ -16020,29 +16256,15 @@ async fn prepare_sticker(client: &Client, bytes: Vec<u8>) -> Result<Prepared, St
     })
     .await
     .map_err(|error| error.to_string())??;
-    let upload = client
-        .upload(bytes.clone(), MediaType::Sticker, UploadOptions::default())
-        .await
-        .map_err(|error| error.to_string())?;
-    let message = {
-        let mut proto = wa::Message::default();
-        proto.sticker_message = MessageField::some({
-            let mut proto = wa::message::StickerMessage::default();
-            proto.url = Some(upload.url);
-            proto.direct_path = Some(upload.direct_path);
-            proto.media_key = Some(upload.media_key.to_vec());
-            proto.file_enc_sha256 = Some(upload.file_enc_sha256.to_vec());
-            proto.file_sha256 = Some(upload.file_sha256.to_vec());
-            proto.file_length = Some(upload.file_length);
-            proto.mimetype = Some("image/webp".to_owned());
-            proto.media_key_timestamp = Some(upload.media_key_timestamp);
-            proto.is_animated = Some(animated);
-            proto.width = Some(width);
-            proto.height = Some(height);
-            proto
-        });
+    let mut message = wa::Message::default();
+    message.sticker_message = MessageField::some({
+        let mut proto = wa::message::StickerMessage::default();
+        proto.mimetype = Some("image/webp".to_owned());
+        proto.is_animated = Some(animated);
+        proto.width = Some(width);
+        proto.height = Some(height);
         proto
-    };
+    });
     Ok(Prepared {
         message,
         content: Content::Sticker {
@@ -16545,6 +16767,7 @@ fn history_quote(base: &wa::Message) -> Option<Quoted> {
     let id = context.stanza_id.clone().filter(|id| !id.is_empty())?;
     let content = context.quoted_message.as_option().and_then(classify);
     Some(Quoted {
+        picture: None,
         labelled: content.as_ref().map(Content::labelled),
         chat: context.remote_jid.clone(),
         mentions: Vec::new(),
@@ -17865,6 +18088,7 @@ mod tests {
             delivered_at: None,
             read_at: None,
             quoted: Some(Quoted {
+                picture: None,
                 labelled: None,
                 chat: None,
                 id: "quoted".into(),
@@ -21164,6 +21388,7 @@ mod tests {
         let (mut worker, _events, _commands, _wa) = super::receipt_tests::worker();
         worker.client = Some(client.clone());
         let quote = Quoted {
+            picture: None,
             chat: None,
             id: "original".into(),
             sender: "15551234567@s.whatsapp.net".into(),
@@ -21447,6 +21672,7 @@ mod tests {
         worker
             .handle_command(Command::FetchLinkPreview {
                 url: "https://ex.com/a".into(),
+                page: None,
             })
             .await;
         assert!(matches!(
@@ -22103,6 +22329,7 @@ mod tests {
             delivered_at: Some(11),
             read_at: Some(12),
             quoted: Some(Quoted {
+                picture: None,
                 labelled: None,
                 chat: None,
                 id: "quoted".into(),
@@ -23657,6 +23884,7 @@ mod receipt_tests {
             presence_subscribed: HashSet::new(),
             download_folder: None,
             cleaned_download_folders: HashSet::new(),
+            sticker_uploads: Arc::default(),
             keep_chats_archived: true,
             keep_deleted: false,
             scheduled_enabled: false,
@@ -26282,6 +26510,34 @@ mod receipt_tests {
         assert!(dir.join("cards").is_dir(), "the folders stay");
     }
 
+    /// A sticker sent again and again takes its space once, and deleting one
+    /// message's file leaves the others'.
+    #[test]
+    fn repeated_stickers_share_one_file() {
+        let root = tempfile::tempdir().expect("temp");
+        let dir = root.path().join("media");
+        std::fs::create_dir_all(&dir).expect("folder");
+        let write = |name: &str, bytes: &[u8]| std::fs::write(dir.join(name), bytes).unwrap();
+        for name in ["a.webp", "b.webp", "c.webp"] {
+            write(name, b"same");
+        }
+        write("other.webp", b"else");
+        write("photo.jpg", b"same");
+        share_sticker_files(&dir).expect("shared");
+        let size = || measure_media(&dir).expect("measured");
+        assert_eq!((size().files_total(), size().bytes_total()), (5, 12));
+        // One that comes later joins them.
+        write("d.webp", b"same");
+        share_sticker_files(&dir).expect("shared again");
+        assert_eq!((size().files_total(), size().bytes_total()), (6, 12));
+        std::fs::remove_file(dir.join("a.webp")).expect("deleted");
+        for name in ["b.webp", "c.webp", "d.webp"] {
+            assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"same");
+        }
+        assert_eq!(std::fs::read(dir.join("other.webp")).unwrap(), b"else");
+        assert!(!dir.join(".sharing.part").exists());
+    }
+
     /// After the cache is emptied, the archive forgets the files that went,
     /// so they download again, and keeps a file in a chosen download folder.
     #[tokio::test]
@@ -27819,7 +28075,19 @@ mod receipt_tests {
             viewed: true,
             download_failed: false,
         };
-        let raw = wa::Message::text("At the sea").encode_to_vec();
+        let raw = {
+            let mut message = wa::Message::text("At the sea");
+            if message.extended_text_message.as_option().is_none() {
+                message = wa::Message::default();
+                let mut text = wa::message::ExtendedTextMessage::default();
+                text.text = Some("At the sea".into());
+                message.extended_text_message = MessageField::some(text);
+            }
+            if let Some(text) = message.extended_text_message.as_option_mut() {
+                text.jpeg_thumbnail = Some(vec![1, 2, 3]);
+            }
+            message.encode_to_vec()
+        };
         for post in [
             status("live", 5, false),
             status("old", 25 * 60, false),
@@ -27844,6 +28112,31 @@ mod receipt_tests {
             Some("At the sea")
         );
         assert_eq!(shown.summary, "At the sea");
+        assert!(shown.is_status());
+        assert_eq!(shown.picture, Some(vec![1, 2, 3]));
+        // Once the post is gone, the picture comes from the reply itself.
+        let mut sent = wa::Message::default();
+        let mut text = wa::message::ExtendedTextMessage::default();
+        text.text = Some("Lovely".into());
+        text.context_info = MessageField::some(context.clone());
+        sent.extended_text_message = MessageField::some(text);
+        let mut reply = own_message("reply", 100);
+        reply.quoted = Some(Quoted {
+            id: "expired".into(),
+            picture: None,
+            ..shown
+        });
+        worker.archive.ensure_chat(PEER, "Ada").unwrap();
+        worker
+            .archive
+            .insert_message(&reply, Some(&sent.encode_to_vec()))
+            .unwrap();
+        let mut rows = worker.archive.messages(PEER, None, 10).unwrap();
+        worker.picture_status_quotes(&mut rows);
+        assert_eq!(
+            rows[0].quoted.as_ref().unwrap().picture,
+            Some(vec![1, 2, 3])
+        );
         for (chat, id) in [
             ("999@s.whatsapp.net", "live"),
             (PEER, "old"),
@@ -27855,6 +28148,39 @@ mod receipt_tests {
                 "{chat} {id}"
             );
         }
+    }
+
+    /// A sticker's message is made before its upload, whose place it then
+    /// names while keeping the reply it carries.
+    #[tokio::test]
+    async fn a_sticker_is_ready_before_it_is_uploaded() {
+        let mut bytes = Vec::new();
+        image::RgbaImage::new(8, 4)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::WebP,
+            )
+            .unwrap();
+        let mut prepared = prepare_sticker(bytes).await.unwrap();
+        let sticker = prepared.message.sticker_message.as_option_mut().unwrap();
+        assert_eq!((sticker.width, sticker.height), (Some(8), Some(4)));
+        assert!(sticker.direct_path.is_none());
+        let mut context = wa::ContextInfo::default();
+        context.stanza_id = Some("original".into());
+        sticker.context_info = MessageField::some(context);
+        let mut place = wa::message::StickerMessage::default();
+        place.direct_path = Some("/place".into());
+        place.file_length = Some(9);
+        let raw = uploaded_sticker(&prepared.message.encode_to_vec(), place).unwrap();
+        let sent = wa::Message::decode_from_slice(&raw).unwrap();
+        let sticker = sent.sticker_message.as_option().unwrap();
+        assert_eq!(sticker.direct_path.as_deref(), Some("/place"));
+        assert_eq!(sticker.file_length, Some(9));
+        assert_eq!(sticker.width, Some(8));
+        assert_eq!(
+            context_of(&sent).unwrap().stanza_id.as_deref(),
+            Some("original")
+        );
     }
 
     #[test]
@@ -30675,6 +31001,29 @@ mod missing_attachment_tests {
                 .try_iter()
                 .any(|event| matches!(event, Event::Media { .. })),
             "nothing is reported as failed"
+        );
+    }
+
+    /// A server that asks to slow down pauses the automatic downloads too, and
+    /// the file it refused is first in line afterwards.
+    #[tokio::test]
+    async fn a_rate_limit_pauses_background_downloads() {
+        let (mut worker, _events, _, _) = receipt_tests::worker();
+        let key = |id: &str| ("chat".to_owned(), id.to_owned());
+        worker.background_waiting.push_back(key("next"));
+        worker.background_running.insert(key("file"));
+        worker.downloaded(
+            "chat".into(),
+            "file".into(),
+            None,
+            Err("download failed with status: 429".into()),
+        );
+        assert!(!worker.sticker_pace.open(Instant::now()));
+        assert!(worker.sticker_resume, "it goes on once the pause is over");
+        assert_eq!(
+            worker.background_waiting,
+            [key("file"), key("next")],
+            "nothing is lost"
         );
     }
 

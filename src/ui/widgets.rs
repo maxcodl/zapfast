@@ -586,10 +586,10 @@ pub fn tick_status(status: Delivery) -> Option<MessageStatus> {
     })
 }
 
-/// A badge's count, capped at "99+".
+/// A badge's count, capped at "999+" as in WhatsApp.
 fn badge_label(count: u32) -> String {
-    if count > 99 {
-        "99+".to_owned()
+    if count >= COUNTED {
+        "999+".to_owned()
     } else {
         count.to_string()
     }
@@ -629,8 +629,8 @@ pub fn badge_width(ui: &Ui, count: u32) -> f32 {
     (number.size().x + 12.0).max(BADGE)
 }
 
-/// The most a badge counts to: past it every number reads "99+".
-const COUNTED: u32 = 100;
+/// The most a badge counts to: past it every number reads "999+".
+const COUNTED: u32 = 1000;
 
 /// A badge's number, which rolls like a counter's wheel when it changes: the
 /// next number comes in from below as the last one leaves above, and the
@@ -694,7 +694,7 @@ pub const ICON_BADGE_RING: f32 = 1.5;
 /// A count on an icon's top-right corner, as a rail destination carries:
 /// smaller than a chat row's badge, so most of the icon shows, and ringed in
 /// `ring`, the colour behind it (no ring where that colour cannot be painted
-/// twice). A wide count ("99+") moves left rather than past `max_right`.
+/// twice). A wide count ("999+") moves left rather than past `max_right`.
 /// Returns the badge's rectangle, room for the ring included. `id` names what
 /// is counted, as for [`badge`].
 pub fn icon_badge(
@@ -1395,25 +1395,64 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> egui::Response {
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// The author's website, linked from the credit line.
-pub const AUTHOR_URL: &str = "https://paolino.me";
+/// Who makes this version, and where its source is.
+const MAKER: &str = "maxcodl";
+const MAKER_URL: &str = "https://github.com/maxcodl";
+pub const SOURCE_URL: &str = "https://github.com/maxcodl/zapfast";
+/// The author of the ZapFast it is based on.
+const AUTHOR_URL: &str = "https://paolino.me";
 
-/// "Built with love by Carmine Paolino", with the name linking to
-/// [`AUTHOR_URL`]. Returns whether the name was clicked.
-pub fn credit(ui: &mut Ui, palette: &Palette, locale: crate::i18n::Locale) -> bool {
+/// This version's own number, which the release build names. A build made
+/// outside a release goes by the ZapFast version it is based on.
+pub fn version() -> &'static str {
+    match option_env!("ZAPFAST_RELEASE") {
+        Some(release) if release.starts_with(|c: char| c.is_ascii_digit()) => release,
+        _ => env!("CARGO_PKG_VERSION"),
+    }
+}
+
+/// "Built with love by maxcodl", and under it the ZapFast version it is based
+/// on, both names linked. Returns the link that was clicked.
+pub fn credit(ui: &mut Ui, palette: &Palette, locale: crate::i18n::Locale) -> Option<&'static str> {
     // Translators: {name} is replaced by the author's name, shown as a link.
     let sentence = crate::i18n::gettext(locale, "Built with love by {name}");
     let (before, after) = sentence.split_once("{name}").unwrap_or((&sentence, ""));
-    let mut clicked = false;
+    let mut clicked = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         theme::text(ui, "\u{2665}  ", theme::regular(13.0), palette.danger);
         theme::text(ui, before, theme::regular(13.0), palette.secondary);
-        clicked = theme::link(ui, "Carmine Paolino", theme::medium(13.0), palette.link)
-            .on_hover_text(AUTHOR_URL)
-            .clicked();
+        if theme::link(ui, MAKER, theme::medium(13.0), palette.link)
+            .on_hover_text(MAKER_URL)
+            .clicked()
+        {
+            clicked = Some(MAKER_URL);
+        }
         if !after.is_empty() {
             theme::text(ui, after, theme::regular(13.0), palette.secondary);
+        }
+    });
+    // Translators: {version} is a version number and {name} the author's
+    // name, shown as a link.
+    let sentence = crate::i18n::gettext(locale, "Based on ZapFast {version} by {name}")
+        .replace("{version}", env!("CARGO_PKG_VERSION"));
+    let (before, after) = sentence.split_once("{name}").unwrap_or((&sentence, ""));
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        theme::text(ui, before, theme::regular(12.5), palette.dim);
+        if theme::link(
+            ui,
+            "Carmine Paolino",
+            theme::regular(12.5),
+            palette.secondary,
+        )
+        .on_hover_text(AUTHOR_URL)
+        .clicked()
+        {
+            clicked = Some(AUTHOR_URL);
+        }
+        if !after.is_empty() {
+            theme::text(ui, after, theme::regular(12.5), palette.dim);
         }
     });
     clicked
@@ -2239,10 +2278,12 @@ mod tests {
         assert_eq!(shown, "5");
         assert!((next.expect("it turns back").0 - way).abs() < 0.3);
         assert_eq!(frame(1.0, 5), ("5".into(), None));
-        frame(1.1, 120);
-        assert_eq!(frame(2.0, 120), ("99+".into(), None));
-        assert_eq!(frame(2.1, 340), ("99+".into(), None));
-        assert_eq!(frame(2.15, 340), ("99+".into(), None), "99+ to 99+");
+        frame(1.1, 151);
+        assert_eq!(frame(2.0, 151), ("151".into(), None));
+        frame(2.1, 1200);
+        assert_eq!(frame(3.0, 1200), ("999+".into(), None));
+        assert_eq!(frame(3.1, 3400), ("999+".into(), None));
+        assert_eq!(frame(3.15, 3400), ("999+".into(), None), "999+ to 999+");
     }
 
     /// A person known only by their number gets the person icon, never two

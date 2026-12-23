@@ -2491,7 +2491,7 @@ impl Archive {
         let mut statement = self.connection.prepare(
             "SELECT hash, raw, last_used, path FROM stickers
              ORDER BY last_used DESC, weight DESC
-             LIMIT 120",
+             LIMIT 300",
         )?;
         let rows = statement.query_map([], |row| {
             Ok(PhoneSticker {

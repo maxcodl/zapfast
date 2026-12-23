@@ -5,6 +5,7 @@ pub mod account;
 pub mod animation;
 pub mod announcer;
 pub mod app;
+pub mod app_icon;
 pub mod app_lock;
 #[cfg(target_os = "linux")]
 pub mod appearance;
@@ -49,6 +50,7 @@ pub mod office;
 pub mod opener;
 pub mod paths;
 pub mod pdf;
+pub mod posts;
 pub mod privacy;
 pub mod proxy;
 pub mod qr;

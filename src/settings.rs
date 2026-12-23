@@ -539,6 +539,11 @@ pub enum NotificationSound {
     Custom(std::path::PathBuf),
 }
 
+/// The most stickers the Recent shelf holds.
+pub const RECENT_STICKERS: u16 = 300;
+/// The setting's highest step, which shows every favorite there is.
+pub const ALL_FAVORITES: u16 = 1000;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -564,10 +569,21 @@ pub struct Settings {
     pub chat_filters: bool,
     /// The Communities button in the rail.
     pub show_communities: bool,
+    /// Offer to show the public post behind a link, read through another
+    /// site. Off by default: that site learns which post is looked at.
+    pub post_previews: bool,
+    /// Those sites, as [`crate::posts::SITES`] lists them.
+    pub post_sites: String,
     /// Corner radii, in percent of their default.
     pub corner_roundness: u8,
     /// The corner radius of square stickers, in points.
     pub sticker_corner: u8,
+    /// How many stickers the picker's Recent shelf shows.
+    pub recent_stickers: u16,
+    /// How many favorite stickers the picker shows; [`ALL_FAVORITES`] is all.
+    pub favorite_stickers: u16,
+    /// The picker tab used last, which the next click opens.
+    pub picker_tab: crate::model::PickerTab,
     /// The words and emojis people tagged their stickers with, by file. They
     /// stay here: a sent sticker does not carry them.
     pub sticker_tags: std::collections::BTreeMap<std::path::PathBuf, String>,
@@ -653,6 +669,8 @@ pub struct Settings {
     pub keep_deleted: bool,
     /// The icons the interface is drawn with.
     pub icon_pack: IconPack,
+    /// The app's own icon in the window, the taskbar and the tray.
+    pub app_icon: crate::app_icon::AppIcon,
     /// What marks such a message beside its time.
     pub deleted_mark: DeletedMark,
     /// The reader's own text for [`DeletedMark::Text`]; blank says "deleted".
@@ -839,8 +857,13 @@ impl Default for Settings {
             edge_lines: true,
             chat_filters: true,
             show_communities: true,
+            post_previews: false,
+            post_sites: crate::posts::SITES.to_owned(),
             corner_roundness: 100,
             sticker_corner: 12,
+            recent_stickers: RECENT_STICKERS,
+            favorite_stickers: ALL_FAVORITES,
+            picker_tab: crate::model::PickerTab::default(),
             sticker_tags: std::collections::BTreeMap::new(),
             interface_language: None,
             custom_theme: None,
@@ -873,6 +896,7 @@ impl Default for Settings {
             keep_chats_archived: true,
             keep_deleted: false,
             icon_pack: IconPack::default(),
+            app_icon: crate::app_icon::AppIcon::default(),
             deleted_mark: DeletedMark::default(),
             deleted_text: String::new(),
             proxy: String::new(),

@@ -213,11 +213,9 @@ pub fn content_description(locale: Locale, content: &Content, text: &str) -> Str
             join(vec![label, seconds(length), text.to_owned()])
         }
         Content::Audio {
-            seconds: length,
-            voice_note,
-            ..
+            seconds: length, ..
         } => {
-            let label = if *voice_note {
+            let label = if content.is_voice_message() {
                 gettext(locale, "Voice message").into_owned()
             } else {
                 gettext(locale, "Audio").into_owned()

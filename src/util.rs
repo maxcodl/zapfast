@@ -942,9 +942,19 @@ const MARK: &[u8] = include_bytes!("../packaging/icons/zapfast.svg");
 const SMALL_MARK: &[u8] = include_bytes!("../packaging/icons/zapfast-small.svg");
 const SMALL_BELOW: usize = 40;
 
-/// Rasterizes the logo to straight-alpha RGBA.
+/// Rasterizes the icon the app wears to straight-alpha RGBA.
 pub fn app_icon_rgba(size: usize) -> Vec<u8> {
-    let mark = if size < SMALL_BELOW { SMALL_MARK } else { MARK };
+    icon_rgba(crate::app_icon::AppIcon::worn(), size)
+}
+
+/// Rasterizes one of the app's icons to straight-alpha RGBA.
+pub fn icon_rgba(icon: crate::app_icon::AppIcon, size: usize) -> Vec<u8> {
+    let drawn = icon.svg();
+    let mark = match &drawn {
+        Some(svg) => svg.as_bytes(),
+        None if size < SMALL_BELOW => SMALL_MARK,
+        None => MARK,
+    };
     match render_mark(mark, size) {
         Some(rgba) => rgba,
         // Fall back to an accent disc if the embedded SVG cannot render.
