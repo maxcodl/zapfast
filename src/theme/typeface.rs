@@ -328,12 +328,18 @@ mod tests {
                     skrifa::instance::LocationRef::default(),
                 );
                 let height = metrics.ascent - metrics.descent + metrics.leading;
-                let capitals = metrics.cap_height.unwrap();
-                (height, metrics.ascent - capitals / 2.0 - height / 2.0)
+                let low = |capitals: f32| metrics.ascent - capitals / 2.0 - height / 2.0;
+                (height, metrics.cap_height.map(low))
             };
             for weight in Weight::ALL {
-                let (tall, _) = line(&before, weight);
+                let (tall, stated) = line(&before, weight);
+                if stated.is_none() {
+                    // Some Linux systems' own font: it is left as it is.
+                    assert!(bytes(&after, weight) == bytes(&before, weight));
+                    continue;
+                }
                 let (height, low) = line(&after, weight);
+                let low = low.unwrap();
                 assert!((height - tall).abs() < 0.2, "{choice:?}: {tall}, {height}");
                 assert!(low.abs() <= 1.0, "{choice:?}: {low} of 100 low");
             }

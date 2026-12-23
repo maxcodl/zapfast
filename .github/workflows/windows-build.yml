@@ -1,15 +1,17 @@
-name: Windows build
+name: Release build
 
-# This fork's own release: the tests and the app, side by side, then published.
-# It runs only when started by hand, from the Actions page or with
-# "gh workflow run windows-build.yml -f version=1.1". CI tests every push to main.
+# This fork's own release for Windows and Linux: the tests and the apps, side by
+# side, then published. It runs only when started by hand, from the Actions page
+# or with "gh workflow run windows-build.yml -f version=1.2". Without a version it
+# builds and tests everything and publishes nothing.
 # The version is this fork's own, apart from the ZapFast version it is based on.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version to publish, such as 1.1
-        required: true
+        description: Version to publish, such as 1.2 (empty only builds and tests)
+        required: false
+        default: ''
 
 concurrency:
   group: windows-build
@@ -19,14 +21,25 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  RELEASE: ${{ inputs.version }}
+  RELEASE: ${{ inputs.version || 'test' }}
 
 jobs:
   test:
-    runs-on: windows-latest
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
     steps:
       - uses: actions/checkout@v7
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev \
+            libpipewire-0.3-dev clang libclang-dev cmake perl xvfb libgl1-mesa-dri libxkbcommon-x11-0
       - uses: dtolnay/rust-toolchain@stable
       # Keeps the compiled dependencies between runs, even if a test fails.
       - uses: Swatinem/rust-cache@v2
@@ -35,6 +48,22 @@ jobs:
       - run: cargo fmt --check
       - run: cargo test --locked --all-features --no-fail-fast
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      # What the app looks like on a Linux desktop, with made-up chats.
+      - name: Linux pictures
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --all-features
+          mkdir pictures
+          for page in chat voice updates-picture sticker-corners settings; do
+            timeout 120 xvfb-run -a -s "-screen 0 1280x900x24" target/debug/zapfast \
+              --demo-shot "pictures/$page.png" --demo-page "$page" --demo-size 1180x780
+            test -s "pictures/$page.png"
+          done
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux' && !cancelled()
+        with:
+          name: linux-pictures
+          path: pictures
 
   app:
     runs-on: windows-latest
@@ -55,15 +84,76 @@ jobs:
         with:
           name: zapfast-windows
           path: |
-            target/release/ZapFast-${{ inputs.version }}-installer.exe
-            target/release/ZapFast-${{ inputs.version }}-portable.zip
+            target/release/ZapFast-${{ env.RELEASE }}-installer.exe
+            target/release/ZapFast-${{ env.RELEASE }}-portable.zip
           if-no-files-found: error
+
+  # Built on Debian 12, so it also runs on every newer distribution.
+  linux:
+    runs-on: ubuntu-24.04
+    container: debian:12
+    timeout-minutes: 90
+    steps:
+      - run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config \
+            libxkbcommon-dev libwayland-dev libgl1-mesa-dev libasound2-dev \
+            libpipewire-0.3-dev clang libclang-dev cmake perl
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release
+      - name: Pack
+        shell: bash
+        run: |
+          name="ZapFast-$RELEASE-linux"
+          mkdir "$name"
+          cp target/release/zapfast LICENSE THIRD-PARTY-NOTICES.md "$name/"
+          cp --parents packaging/install-user.sh packaging/applications/zapfast.desktop packaging/icons/zapfast.svg "$name/"
+          printf '%s\n' '#!/usr/bin/env bash' '# Installs ZapFast for you alone, with an entry in the app menu.' \
+            'here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)' \
+            'exec bash "$here/packaging/install-user.sh" "$here/zapfast"' > "$name/install.sh"
+          chmod +x "$name/install.sh"
+          tar czf "$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zapfast-linux
+          path: ZapFast-${{ env.RELEASE }}-linux.tar.gz
+          if-no-files-found: error
+
+  # The packed app on a system it was not built on: installed as a person
+  # would, with every library it needs, and still open after 20 seconds.
+  linux-starts:
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: zapfast-linux
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb desktop-file-utils \
+            libgl1 libegl1 libgl1-mesa-dri libxkbcommon0 libxkbcommon-x11-0 \
+            libwayland-client0 libwayland-egl1 libasound2t64 libpipewire-0.3-0t64
+          tar xzf ZapFast-*-linux.tar.gz
+          ./ZapFast-*-linux/install.sh
+          app="$HOME/.local/bin/zapfast"
+          desktop-file-validate "$HOME/.local/share/applications/zapfast.desktop"
+          if ldd "$app" | grep "not found"; then exit 1; fi
+          "$app" --version
+          # Without a network, so it never reaches WhatsApp from here.
+          status=0
+          sudo unshare --net sudo -u "$USER" env HOME="$HOME" \
+            timeout 20 xvfb-run -a -s "-screen 0 1280x900x24" "$app" || status=$?
+          test "$status" -eq 124
 
   # Only a build whose tests passed is published. The tag is the bare version:
   # one starting with "v" would run the upstream release workflow.
   release:
-    needs: [test, app]
-    if: github.ref == 'refs/heads/main'
+    needs: [test, app, linux, linux-starts]
+    if: github.ref == 'refs/heads/main' && inputs.version != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -73,11 +163,13 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: zapfast-windows
+          pattern: zapfast-*
+          merge-multiple: true
           path: dist
       - run: |
           sed "1d; s/{VERSION}/$RELEASE/g" packaging/custom-release-notes.md > notes.md
           gh release create "$RELEASE" dist/ZapFast-*-installer.exe dist/ZapFast-*-portable.zip \
+            dist/ZapFast-*-linux.tar.gz \
             --target "$GITHUB_SHA" --latest \
             --title "ZapFast $RELEASE" \
             --notes-file notes.md
