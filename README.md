@@ -58,6 +58,36 @@ Dutch, French, German, Indonesian, Italian, Javanese, Polish, Portuguese
 
 The pictures here show made-up sample chats.
 
+### More colours for your themes
+
+A theme file can set four more colours than in the original ZapFast:
+
+| Name | What it colours |
+|---|---|
+| `edge` | The thin line along the top of selected chats, the message box and bubbles |
+| `heard` | The playing position and microphone of a voice message you have heard |
+| `spotlight` | The light under the pointer on a chat |
+| `close` | The window's Close button under the pointer, with the custom title bar |
+
+All four are optional: older themes keep working, and ZapFast picks a matching
+colour for each one left out. Add them beside the others under `colors`:
+
+```json
+{
+  "base": "dark",
+  "colors": {
+    "accent": "#4CC38A",
+    "edge": "#307B4F",
+    "heard": "#F0D27C",
+    "spotlight": "#4CC38A1F",
+    "close": "#C24A3C"
+  }
+}
+```
+
+[Making a theme](docs/_reference/themes.md) lists every colour and where to put
+the file.
+
 ## Your chats, on your desktop
 
 | Feature | What you can do |
