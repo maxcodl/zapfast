@@ -242,8 +242,8 @@ if it is animated, with the name and publisher of its pack when the sticker
 carries them, and **Add to favorites** or **Remove from favorites** below it.
 Click the sticker or outside it, or press Escape, to close it.
 
-Type in the search field to find stickers by emoji (😂), by a word that names
-an emoji ("laugh", "duck"), or by pack name, ignoring case and accents (`cafe`
+Type in the search field to find stickers by emoji (😂), by an everyday word
+for one ("laugh", "happy", "duck"), or by pack name, ignoring case and accents (`cafe`
 finds Café). Stickers carry the emojis they
 express in their metadata, as WhatsApp's own stickers do, and a pack you import
 keeps the ones its file lists.
@@ -613,10 +613,9 @@ speed. The first play sends
 a played receipt, so your phone marks the voice message as heard. With read
 receipts off in your account privacy, the receipt goes only to your own
 devices and the sender is not told. With **Send read receipts** off in
-ZapFast's settings, no played receipt is sent. A voice message you have not
-heard yet shows a dot beside its length; it goes away once you play it here or
-on another device, and the playing position and the small microphone turn the colour of the read
-ticks. Yours do the same once the other person has played it. When the composer is empty, the send button becomes a
+ZapFast's settings, no played receipt is sent. Once you play a voice message
+here or on another device, its playing position and small microphone turn the
+colour of the read ticks, or the theme's own `heard` colour. Yours do the same once the other person has played it. When the composer is empty, the send button becomes a
 microphone. The light beside the time turns red, and the time starts, once the
 microphone delivers sound: one the system had put to sleep can take a moment to
 wake, and anything said before then is not recorded. A Bluetooth headset that
@@ -627,7 +626,8 @@ the delete button to discard it. ZapFast raises the volume of quiet recordings.
 Starting a reply before recording includes the quoted message.
 When someone else records a voice message, a microphone replaces the typing dots.
 Their next message ends the dots right away, even when WhatsApp's own "stopped typing" update is lost, including while history is still syncing; a message that arrives late leaves a newer typing state alone.
-A message you send or receive at the end of the open chat slides up into place.
+Opening or switching to a chat fades its messages in as they rise into place, and
+a message you send or receive at the end of the open chat slides up into place.
 
 In the chat list, in replies and in search results, a photo, video, voice message,
 sticker or other attachment has its icon in front of its words.
@@ -764,14 +764,16 @@ under their group, named by who called; they are started on the phone.
 number's status updates, the stories WhatsApp keeps for 24 hours. Each person
 who posted appears once, **My status** first and the rest by their newest
 post, with a green ring while there is something you have not seen. Click a
-row to open their posts and step through them with the arrows on the post or
-the left and right arrow keys. A post you see on screen is marked seen here,
+row to open their posts. Each one stays a few seconds, a video until it ends, and
+the next follows by itself, then the next person with something new. It waits
+while you hold the mouse button down, write a reply, or use another window. You
+can also step with the arrows on the post or the left and right arrow keys. A post you see on screen is marked seen here,
 and the read receipt goes to the poster when read receipts are on for the
 number and its privacy setting allows them, as for chat messages. A status you
 posted from any of your devices appears under **My status**. A post's picture
 downloads in the background. A video downloads once you open its post and
 then plays there, with the controls a video in a chat has (pause, seek, sound
-and speed); once it ends, click it to play it again. A picture or video that
+and speed). A picture or video that
 could not be downloaded offers **Try again** while the post is live. Posts
 older than 24 hours disappear on their own, even while the page stays open.
 
@@ -782,8 +784,9 @@ status privacy setting names: all contacts, only some, or everyone but some.
 A restricted audience that resolves to nobody refuses the post rather than
 sending it wider. If your phone has not sent its status privacy setting to
 this computer yet, or it excludes someone this computer cannot match to a
-contact yet, posting says so rather than guessing who may see it. Replying to
-a status is not supported yet.
+contact yet, posting says so rather than guessing who may see it. To answer
+someone's status, write in **Reply privately** under it and press Enter: it goes
+to them as a private message that quotes the status.
 
 ## Copying
 

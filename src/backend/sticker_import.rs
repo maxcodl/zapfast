@@ -635,17 +635,15 @@ pub(super) fn unique_pack_dir(root: &Path, title: &str) -> Result<PathBuf, Strin
     let clean: String = title
         .trim()
         .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':'))
+        // Windows allows none of these in a name, nor a dot at its end.
+        .filter(|c| !c.is_control() && !r#"/\:*?"<>|"#.contains(*c))
         .take(60)
         .collect();
-    let base = if clean.trim().is_empty() {
-        "Stickers".to_owned()
-    } else {
-        clean.trim().to_owned()
-    };
+    let clean = clean.trim().trim_end_matches(['.', ' ']);
+    let base = if clean.is_empty() { "Stickers" } else { clean };
     for attempt in 0..100 {
         let name = if attempt == 0 {
-            base.clone()
+            base.to_owned()
         } else {
             format!("{base} {}", attempt + 1)
         };
@@ -734,6 +732,20 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_pack_whose_title_no_folder_may_have_still_gets_one() {
+        let root = tempfile::tempdir().expect("a folder");
+        for (title, name) in [
+            (r#"Cats | "best" <of> *all*?"#, "Cats  best of all"),
+            ("Wait...", "Wait"),
+            ("???", "Stickers"),
+        ] {
+            let dir = unique_pack_dir(root.path(), title).expect("a folder");
+            assert_eq!(dir.file_name().unwrap().to_str(), Some(name));
+            assert!(dir.is_dir());
+        }
     }
 
     #[test]
@@ -867,42 +879,82 @@ mod tests {
         }
     }
 
-    /// Imports the pack named by `ZAPFAST_STICKER_PACK` and says what it held.
+    /// Imports the pack named by `ZAPFAST_STICKER_PACK`, or every pack in that
+    /// folder, says what each held, and times a search through all of them.
     #[test]
-    #[ignore = "reads a pack of your own"]
-    fn a_real_pack_imports() {
-        let path = std::env::var_os("ZAPFAST_STICKER_PACK").expect("a pack");
-        let root = std::env::temp_dir().join(format!("zapfast-real-{}", std::process::id()));
-        import_archive(Path::new(&path), &root).expect("imports");
-        for pack in std::fs::read_dir(&root).expect("lists").flatten() {
-            let (mut animated, mut still) = (0, 0);
-            let mut emojis = std::collections::HashMap::new();
-            for file in std::fs::read_dir(pack.path()).expect("lists").flatten() {
-                let bytes = std::fs::read(file.path()).expect("reads");
-                let decoder = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&bytes))
-                    .expect("a webp");
-                emojis.insert(file.path(), crate::sticker_meta::emojis(&bytes));
-                if decoder.has_animation() {
-                    animated += 1;
-                } else {
-                    still += 1;
+    #[ignore = "reads packs of your own"]
+    fn real_packs_import_and_are_searched() {
+        let path = PathBuf::from(std::env::var_os("ZAPFAST_STICKER_PACK").expect("a pack"));
+        let mut files = vec![path.clone()];
+        if path.is_dir() {
+            files = std::fs::read_dir(&path)
+                .expect("lists")
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|file| {
+                    file.extension()
+                        .is_some_and(|kind| kind.to_string_lossy().starts_with("wasticker"))
+                })
+                .collect();
+        }
+        let mut all = std::collections::HashMap::new();
+        let mut wrong = Vec::new();
+        for file in &files {
+            // One at a time, so a folder of them does not fill the disk.
+            let root = tempfile::tempdir().expect("a folder");
+            let named = file.file_name().expect("a name").to_string_lossy();
+            if let Err(error) = import_archive(file, root.path()) {
+                wrong.push(format!("{named}: {error}"));
+                continue;
+            }
+            let (mut animated, mut still, mut untagged) = (0, 0, 0);
+            for pack in std::fs::read_dir(root.path()).expect("lists").flatten() {
+                for sticker in std::fs::read_dir(pack.path()).expect("lists").flatten() {
+                    let bytes = std::fs::read(sticker.path()).expect("reads");
+                    let cursor = std::io::Cursor::new(&bytes);
+                    match image::codecs::webp::WebPDecoder::new(cursor) {
+                        Ok(decoder) if decoder.has_animation() => animated += 1,
+                        Ok(_) => still += 1,
+                        Err(error) => wrong.push(format!("{named}: {error}")),
+                    }
+                    let emojis = crate::sticker_meta::emojis(&bytes);
+                    untagged += usize::from(emojis.is_empty());
+                    all.insert(sticker.path(), emojis);
                 }
             }
-            eprintln!("{:?}: {animated} animated, {still} still", pack.file_name());
-            let library = crate::sticker_search::Library {
-                recent: &emojis.keys().cloned().collect::<Vec<_>>(),
-                favorites: &[],
-                packs: &[],
-                received: &[],
-                emojis: &emojis,
-                tags: &std::collections::BTreeMap::new(),
-            };
-            for word in ["cry", "sob", "party", "angry"] {
-                let found = crate::sticker_search::search(&library, word).len();
-                eprintln!("  {word}: {found}");
-            }
+            eprintln!("{animated:4} animated {still:4} still {untagged:4} untagged  {named}");
         }
-        let _ = std::fs::remove_dir_all(root);
+        eprintln!("{} packs, {} stickers", files.len(), all.len());
+        let library = crate::sticker_search::Library {
+            recent: &all.keys().cloned().collect::<Vec<_>>(),
+            favorites: &[],
+            packs: &[],
+            received: &[],
+            emojis: &all,
+            tags: &std::collections::BTreeMap::new(),
+        };
+        for word in [
+            "happy",
+            "sad",
+            "love",
+            "laugh",
+            "lol",
+            "cry",
+            "angry",
+            "wow",
+            "hi",
+            "yes",
+            "cat",
+            "party",
+            "kiss",
+            "\u{1f602}",
+            "zzzz",
+        ] {
+            let started = std::time::Instant::now();
+            let found = crate::sticker_search::search(&library, word).len();
+            eprintln!("  {word}: {found} in {:?}", started.elapsed());
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]

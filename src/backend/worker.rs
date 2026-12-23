@@ -564,6 +564,17 @@ async fn download_attachment(
     fetch_attachment(client, downloadable, dir, path, limit, false, None, None).await
 }
 
+/// Puts a sticker already on this computer at `path`, under a name of its own
+/// until it is whole.
+async fn copy_sticker(from: &Path, path: &Path) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    let part = path.with_extension("copying");
+    tokio::fs::copy(from, &part).await?;
+    tokio::fs::rename(&part, path).await
+}
+
 /// Asks the phone to re-upload media whose download failed with `error`
 /// because the server no longer has it, and returns its new direct path.
 /// Any other failure comes back as `error`.
@@ -601,8 +612,24 @@ async fn request_reupload(
             .map(|entry| Jid::lid(entry.lid.to_string())),
         _ => None,
     };
+    // A direct chat has no participant: there the chat itself is what the
+    // phone may have filed under the privacy id.
+    let lid_chat = match participant {
+        None if manual && !chat.is_group() => client
+            .get_lid_pn_entry(chat)
+            .await
+            .ok()
+            .flatten()
+            .map(|entry| Jid::lid(entry.lid.to_string()))
+            .filter(|lid| lid != chat),
+        _ => None,
+    };
     let mut answer = error;
-    for sender in reupload_senders(participant, lid.as_ref()) {
+    let names = reupload_senders(participant, lid.as_ref())
+        .into_iter()
+        .map(|sender| (chat, sender))
+        .chain(lid_chat.as_ref().map(|chat| (chat, None)));
+    for (chat, sender) in names {
         let Ok(target) = whatsapp_rust::MessageId::new(id)
             .and_then(|id| whatsapp_rust::MessageRef::new(chat, id, sender, is_from_me))
         else {
@@ -10935,6 +10962,9 @@ impl Worker {
         if id.is_empty() {
             return Err(unavailable);
         }
+        if source == crate::model::STATUS_CHAT {
+            return self.quote_status(chat, id).ok_or(unavailable).map(Some);
+        }
         let row = self
             .archive
             .message(source, id)
@@ -10992,6 +11022,36 @@ impl Worker {
             summary: row.content.summary(),
         };
         Ok(Some((context, shown)))
+    }
+
+    /// Quotes a live status in a private message to whoever posted it, and to
+    /// nobody else.
+    fn quote_status(&self, chat: &str, id: &str) -> Option<(wa::ContextInfo, Quoted)> {
+        let status = self.archive.status(id).ok()??;
+        if status.from_me
+            || !status.is_live(crate::util::now())
+            || self.canonical_str(&status.sender) != self.canonical_str(chat)
+        {
+            return None;
+        }
+        let raw = self.archive.status_raw(id).ok()??;
+        let context = whatsapp_rust::wacore::proto_helpers::build_quote_context_with_info(
+            status.id.clone(),
+            &Self::jid_of(&status.sender)?,
+            &Self::jid_of(crate::model::STATUS_CHAT)?,
+            &Self::jid_of(chat)?,
+            &wa::Message::decode_from_slice(&raw).ok()?,
+        );
+        let shown = Quoted {
+            labelled: Some(status.content.labelled()),
+            chat: Some(crate::model::STATUS_CHAT.to_owned()),
+            mentions: Vec::new(),
+            id: status.id,
+            sender_name: status.sender_name.or_else(|| self.name_for(&status.sender)),
+            sender: status.sender,
+            summary: status.content.summary(),
+        };
+        Some((context, shown))
     }
 
     /// The client, only while its connection is up. The handle outlives a
@@ -11906,6 +11966,10 @@ impl Worker {
         // the picker fetches in the background, and each request counts
         // toward the server's rate limit (#405). A click on its bubble asks.
         // Nor does a background download: only the reader asks the phone.
+        let (local, other) = match base.sticker_message.as_option() {
+            Some(sticker) if card.is_none() => self.sticker_elsewhere(sticker),
+            _ => (None, None),
+        };
         let key = (chat.clone(), id.clone());
         let reupload =
             !self.sticker_downloads.contains(&key) && !self.background_running.contains(&key);
@@ -11996,6 +12060,11 @@ impl Worker {
             let path = named
                 .unwrap_or_else(|| media_path(&dir, &chat, &cache_id, &mime, file_name.as_deref()));
             let result = with_attachment_deadline(deadline, async {
+                if let Some(local) = &local
+                    && copy_sticker(local, &cache_path).await.is_ok()
+                {
+                    return Ok(cache_path);
+                }
                 if let Some((copy, mime)) = &hd {
                     let hd_path =
                         media_path(&dir, &chat, &format!("{cache_id}{HD_SUFFIX}"), mime, None);
@@ -12041,6 +12110,23 @@ impl Worker {
                     Ok(path) => Ok(path),
                     Err(error) => {
                         let text = error.to_string();
+                        // The same sticker, sent another time, may still be
+                        // on the servers when this one is gone.
+                        if let Some(other) = &other
+                            && let Ok(path) = fetch_attachment(
+                                &client,
+                                other,
+                                &dir,
+                                &path,
+                                limit,
+                                false,
+                                Some(&cache_path),
+                                None,
+                            )
+                            .await
+                        {
+                            return Ok(path);
+                        }
                         let Some(jid) = jid.as_ref().filter(|_| reupload) else {
                             return Err(text);
                         };
@@ -27719,6 +27805,58 @@ mod receipt_tests {
     }
 
     /// Every command that can send a reply, quoting `quoting` in `PEER`.
+    #[test]
+    fn a_status_is_quoted_only_to_whoever_posted_it_while_it_is_live() {
+        let (worker, _, _, _) = worker();
+        let status = |id: &str, minutes: i64, from_me: bool| crate::model::StatusUpdate {
+            id: id.into(),
+            sender: PEER.into(),
+            sender_name: Some("Ada".into()),
+            timestamp: crate::util::now() - minutes * 60,
+            from_me,
+            content: Content::text("At the sea"),
+            background: None,
+            viewed: true,
+            download_failed: false,
+        };
+        let raw = wa::Message::text("At the sea").encode_to_vec();
+        for post in [
+            status("live", 5, false),
+            status("old", 25 * 60, false),
+            status("ours", 5, true),
+        ] {
+            worker.archive.put_status(&post).unwrap();
+            worker.archive.set_status_raw(&post.id, &raw).unwrap();
+        }
+        let target = |id: &str| crate::model::ReplyTarget {
+            id: id.into(),
+            chat: Some(crate::model::STATUS_CHAT.into()),
+        };
+        let (context, shown) = worker
+            .quote_target(PEER, Some(&target("live")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(context.remote_jid.as_deref(), Some("status@broadcast"));
+        assert_eq!(context.participant.as_deref(), Some(PEER));
+        assert_eq!(context.stanza_id.as_deref(), Some("live"));
+        assert_eq!(
+            context.quoted_message.as_option().unwrap().text_content(),
+            Some("At the sea")
+        );
+        assert_eq!(shown.summary, "At the sea");
+        for (chat, id) in [
+            ("999@s.whatsapp.net", "live"),
+            (PEER, "old"),
+            (PEER, "ours"),
+            (PEER, "gone"),
+        ] {
+            assert!(
+                worker.quote_target(chat, Some(&target(id))).is_err(),
+                "{chat} {id}"
+            );
+        }
+    }
+
     #[test]
     fn private_reply_quotes_the_group_even_with_a_matching_dm_message_id() {
         let (worker, _, _, _) = worker();

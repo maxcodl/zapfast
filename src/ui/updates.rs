@@ -494,13 +494,27 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
         app.actions.push(Action::CloseStatusViewer);
     }
     let mut actions = Vec::new();
+    let turn = turn(app, ui, &group, index);
+    if turn.ended {
+        actions.push(Action::StatusEnded);
+    }
     body(&palette, ui, |ui| {
-        progress(ui, &palette, group.statuses.len(), index);
+        progress(ui, &palette, group.statuses.len(), index, turn.done);
         ui.add_space(GAP);
-        let (card, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let mut room = ui.available_size();
+        if !status.from_me {
+            room.y = (room.y - REPLY_ROOM).max(0.0);
+        }
+        let (card, _) = ui.allocate_exact_size(room, Sense::hover());
         ui.ctx()
             .data_mut(|data| data.insert_temp(card_rect_id(), card));
-        post(app, ui, card, &status, &mut actions);
+        crate::motion::gliding(ui, vec2(turn.aside, 0.0), turn.opacity, |ui| {
+            post(app, ui, card, &status, &mut actions);
+        });
+        if !status.from_me {
+            ui.add_space(GAP);
+            reply_field(app, ui, &status, &mut actions);
+        }
         // Previous and Next ride on the card's edges, as on the phone.
         let arrow = |ui: &mut egui::Ui, center: egui::Pos2, icon: Icon, label: &str| {
             let rect = Rect::from_center_size(center, Vec2::splat(ARROW));
@@ -554,6 +568,166 @@ fn viewer(app: &mut App, ui: &mut egui::Ui, sender: &str) {
         }
     }
     app.actions.extend(actions);
+}
+
+/// How long a picture stays before the next post, in seconds. A long text
+/// stays longer, as long as it takes to read.
+const STATUS_TIME: f32 = 5.0;
+const STATUS_TIME_LONGEST: f32 = 15.0;
+/// Letters read in a second.
+const READING: f32 = 15.0;
+/// How long a post takes to glide in, in seconds, and from how far.
+const TURN_TIME: f32 = 0.25;
+const TURN_TRAVEL: f32 = 60.0;
+
+/// The post on screen, and how long it has been.
+#[derive(Clone, Debug)]
+struct Showing {
+    id: String,
+    sender: String,
+    index: usize,
+    /// The side it came from: 1 for the right, -1 for the left.
+    side: f32,
+    entered: f32,
+    seconds: f32,
+    /// Its video has been on screen, so without one it is over.
+    played: bool,
+}
+
+/// How to draw the shown post this frame.
+struct Turn {
+    aside: f32,
+    opacity: f32,
+    /// How much of its time has passed, from 0 to 1.
+    done: f32,
+    ended: bool,
+}
+
+/// Lets the shown post's time run, as on the phone. It waits while the person
+/// looks elsewhere, holds the pointer down, or answers; and while a screen
+/// reader is attached, which takes its own time to read a post.
+fn turn(app: &App, ui: &egui::Ui, group: &Group, index: usize) -> Turn {
+    let ctx = ui.ctx();
+    let status = &group.statuses[index];
+    let key = egui::Id::unique("status-showing");
+    let last = ctx.data(|data| data.get_temp::<Showing>(key));
+    let mut now = match last {
+        Some(last) if last.id == status.id => last,
+        last => Showing {
+            id: status.id.clone(),
+            sender: group.sender.clone(),
+            index,
+            side: match last {
+                Some(last) if last.sender == group.sender && last.index > index => -1.0,
+                _ => 1.0,
+            },
+            entered: 0.0,
+            seconds: 0.0,
+            played: false,
+        },
+    };
+    now.index = index;
+    let (step, held) = ctx.input(|input| (input.stable_dt.min(0.1), input.pointer.any_down()));
+    now.entered = (now.entered + step.min(1.0 / 30.0) / TURN_TIME).min(1.0);
+    let waits = held
+        || !app.status_viewer_seen()
+        || !app.status_reply.is_empty()
+        || ctx.memory(|memory| memory.has_focus(reply_field_id()))
+        || app.dialog.is_some()
+        || egui::Popup::is_any_open(ctx)
+        || crate::motion::screen_reader_attached(ctx);
+    let here = |media: &crate::model::Media| media.path.as_ref().is_some_and(|path| path.is_file());
+    let (done, ended) = match &status.content {
+        Content::Video { .. } => match app.video.status(&status.id) {
+            Some(video) => {
+                now.played |= video.frame.is_some();
+                (video.fraction(), false)
+            }
+            // The player lets a clip go once it ends.
+            None => (if now.played { 1.0 } else { 0.0 }, now.played && !waits),
+        },
+        content => {
+            let time = match content {
+                Content::Text { text, .. } => {
+                    (text.chars().count() as f32 / READING).clamp(STATUS_TIME, STATUS_TIME_LONGEST)
+                }
+                _ => STATUS_TIME,
+            };
+            let ready = match content {
+                Content::Image { media, .. } => here(media),
+                _ => true,
+            };
+            if ready && !waits {
+                now.seconds += step;
+                ctx.request_repaint();
+            }
+            ((now.seconds / time).min(1.0), !waits && now.seconds >= time)
+        }
+    };
+    if now.entered < 1.0 {
+        ctx.request_repaint();
+    }
+    let left = (1.0 - now.entered).powi(3);
+    let side = now.side;
+    ctx.data_mut(|data| data.insert_temp(key, now));
+    Turn {
+        aside: side * left * TURN_TRAVEL,
+        opacity: 1.0 - left,
+        done,
+        ended,
+    }
+}
+
+/// What the answer field takes from the card above it.
+pub(crate) const REPLY_ROOM: f32 = GAP + CONTROLS;
+
+/// The field under a post that answers it.
+pub(crate) fn reply_field_id() -> egui::Id {
+    egui::Id::unique("status-reply")
+}
+
+/// Answers the shown post in a private message to its poster.
+fn reply_field(app: &mut App, ui: &mut egui::Ui, status: &StatusUpdate, actions: &mut Vec<Action>) {
+    let palette = app.palette;
+    let locale = app.locale;
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), CONTROLS),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            let ready = !app.status_reply.trim().is_empty();
+            let send = ui
+                .add_enabled_ui(ready, |ui| {
+                    theme::icon_button(
+                        ui,
+                        Icon::Send,
+                        18.0,
+                        palette.accent,
+                        palette.accent,
+                        gettext(locale, "Send").as_ref(),
+                    )
+                })
+                .inner
+                .clicked();
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut app.status_reply)
+                    .id(reply_field_id())
+                    .align(egui::Align2::LEFT_CENTER)
+                    .hint_text(gettext(locale, "Reply privately").as_ref())
+                    .font(theme::regular(14.0))
+                    .margin(Margin::symmetric(14, 8))
+                    .desired_width(f32::INFINITY),
+            );
+            let entered = field.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+            if ready && (send || entered) {
+                actions.push(Action::ReplyStatus {
+                    sender: status.sender.clone(),
+                    id: status.id.clone(),
+                    text: app.status_reply.trim().to_owned(),
+                });
+            }
+        },
+    );
 }
 
 /// The round buttons on a card's edges that step through a run.
@@ -611,7 +785,8 @@ fn post(
                 });
         }
         Content::Image { caption, media, .. } => {
-            ui.painter().rect_filled(card, radius, palette.surface);
+            let (fill, palette) = palette.status();
+            ui.painter().rect_filled(card, radius, fill);
             let caption_height = caption
                 .as_ref()
                 .map_or(0.0, |caption| caption_height(ui, &palette, inner, caption));
@@ -656,7 +831,8 @@ fn post(
             }
         }
         Content::Video { caption, media, .. } => {
-            ui.painter().rect_filled(card, radius, palette.surface);
+            let (fill, palette) = palette.status();
+            ui.painter().rect_filled(card, radius, fill);
             let caption_height = caption
                 .as_ref()
                 .map_or(0.0, |caption| caption_height(ui, &palette, inner, caption));
@@ -933,8 +1109,9 @@ fn clip(
     }
 }
 
-/// One bar per post in the run: filled for what has been shown.
-fn progress(ui: &mut egui::Ui, palette: &Palette, count: usize, index: usize) {
+/// One bar per post in the run: filled for what has been shown, and as far
+/// as `done` for the one on screen.
+fn progress(ui: &mut egui::Ui, palette: &Palette, count: usize, index: usize, done: f32) {
     let count = count.max(1);
     let spacing = 4.0;
     let (strip, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.0), Sense::hover());
@@ -942,12 +1119,15 @@ fn progress(ui: &mut egui::Ui, palette: &Palette, count: usize, index: usize) {
     for position in 0..count {
         let left = strip.left() + position as f32 * (width + spacing);
         let bar = Rect::from_min_size(pos2(left, strip.top()), vec2(width, strip.height()));
-        let fill = if position <= index {
-            palette.accent
-        } else {
-            palette.outline
+        ui.painter()
+            .rect_filled(bar, 1.5, palette.text.gamma_multiply(0.25));
+        let shown = match position.cmp(&index) {
+            std::cmp::Ordering::Less => 1.0,
+            std::cmp::Ordering::Equal => done,
+            std::cmp::Ordering::Greater => 0.0,
         };
-        ui.painter().rect_filled(bar, 1.5, fill);
+        let filled = bar.with_max_x(bar.left() + bar.width() * shown);
+        ui.painter().rect_filled(filled, 1.5, palette.accent);
     }
 }
 

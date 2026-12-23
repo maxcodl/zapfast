@@ -60,16 +60,25 @@ The pictures here show made-up sample chats.
 
 ### More colours for your themes
 
-A theme file can set four more colours than in the original ZapFast:
+A theme file can set thirteen more colours than in the original ZapFast:
 
 | Name | What it colours |
 |---|---|
 | `edge` | The thin line along the top of selected chats, the message box and bubbles |
 | `heard` | The playing position and microphone of a voice message you have heard |
+| `unheard` | The same, for a voice message you have not heard yet |
+| `voice_bars` | The bars of a voice message |
+| `reply` | The box around a quoted message |
+| `unread` | The count of unread messages, and the `@` beside it |
+| `preview_icon` | The small icons before a message in the chat list |
+| `hd` | The HD mark on photos and videos |
+| `hd_text` | The letters of the HD mark |
+| `status` | What a status's picture or video lies on |
+| `doodles` | The drawings behind a chat |
 | `spotlight` | The light under the pointer on a chat |
 | `close` | The window's Close button under the pointer, with the custom title bar |
 
-All four are optional: older themes keep working, and ZapFast picks a matching
+All of them are optional: older themes keep working, and ZapFast picks a matching
 colour for each one left out. Add them beside the others under `colors`:
 
 ```json
@@ -79,6 +88,7 @@ colour for each one left out. Add them beside the others under `colors`:
     "accent": "#4CC38A",
     "edge": "#307B4F",
     "heard": "#F0D27C",
+    "unheard": "#4CC38A",
     "spotlight": "#4CC38A1F",
     "close": "#C24A3C"
   }

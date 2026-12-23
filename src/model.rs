@@ -96,6 +96,9 @@ impl std::ops::Deref for ReplyTarget {
     }
 }
 
+/// Where status updates come from: no chat, but what an answer to one quotes.
+pub const STATUS_CHAT: &str = "status@broadcast";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ChatKind {
@@ -3076,6 +3079,15 @@ pub enum Action {
     /// Steps through the open poster's statuses.
     NextStatus,
     PreviousStatus,
+    /// The shown status had its time: the next one, then the next person
+    /// with something new, then the list again.
+    StatusEnded,
+    /// Answers a status in a private message to its poster that quotes it.
+    ReplyStatus {
+        sender: ChatId,
+        id: String,
+        text: String,
+    },
     /// Opens the status composer, or closes it.
     ComposeStatus,
     /// Posts the composer's text status on its background.

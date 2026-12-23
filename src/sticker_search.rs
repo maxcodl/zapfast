@@ -15,21 +15,38 @@ pub(crate) fn plain(emoji: &str) -> String {
     emoji.chars().filter(|c| *c != '\u{fe0f}').collect()
 }
 
-/// Emojis a search term names: the emoji itself, or every emoji whose name
-/// or shortcode contains the word.
+/// Emojis a search term names: the emoji itself, or every emoji with a word
+/// starting like it in its name, a shortcode, or the everyday words the emoji
+/// search knows, so "laugh" and "happy" find what they mean. Two letters must
+/// be a whole word: "hi" is a greeting, not the start of "high".
 fn named_emojis(word: &str) -> HashSet<String> {
     let mut found = HashSet::new();
     if let Some(emoji) = emojis::get(word) {
         found.insert(plain(emoji.as_str()));
         return found;
     }
-    let word = word.to_lowercase();
+    let word = crate::util::search_key(word);
     if word.chars().count() < 2 {
         return found;
     }
     for emoji in emojis::iter() {
-        let named = emoji.name().to_lowercase().contains(&word)
-            || emoji.shortcodes().any(|code| code.contains(&word));
+        let matches = |text: &str| {
+            text.split(|c: char| !c.is_alphanumeric()).any(|known| {
+                if word.chars().count() < 3 {
+                    known == word
+                } else {
+                    known.starts_with(&word)
+                        // "laughing", "cats": the known word with an ending.
+                        || (known.len() > 2
+                            && word
+                                .strip_prefix(known)
+                                .is_some_and(|end| ["s", "es", "ed", "ing"].contains(&end)))
+                }
+            })
+        };
+        let named = matches(&emoji.name().to_lowercase())
+            || matches(crate::ui::picker::keywords(emoji))
+            || emoji.shortcodes().any(|code| code == word || matches(code));
         if named {
             found.insert(plain(emoji.as_str()));
         }
@@ -192,6 +209,21 @@ mod tests {
             library_search("DUCK"),
             vec!["/packs/Ducks/1.webp", "/packs/Ducks/2.webp"]
         );
+    }
+
+    /// 😂 is officially "face with tears of joy": none of these words are in
+    /// its name, and all of them are what people type.
+    #[test]
+    fn everyday_words_find_a_sticker_and_parts_of_words_do_not() {
+        for query in ["laugh", "Laughing", "lol", "funny", "happy"] {
+            let found = library_search(query);
+            assert!(
+                found.contains(&"/fav/laugh.webp".to_owned()),
+                "{query}: {found:?}"
+            );
+        }
+        assert_eq!(library_search("love"), vec!["/fav/love.webp"]);
+        assert!(library_search("yes").is_empty(), "not the eyes of 😍");
     }
 
     #[test]

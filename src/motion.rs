@@ -166,11 +166,21 @@ pub fn drifting<R>(
     opacity: f32,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    if down == 0.0 && opacity == 1.0 {
+    gliding(ui, egui::vec2(0.0, down), opacity, add)
+}
+
+/// Draws `add` moved by `offset` and faded to `opacity`, still cut off where
+/// it would be at rest.
+pub fn gliding<R>(
+    ui: &mut egui::Ui,
+    offset: egui::Vec2,
+    opacity: f32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    if offset == egui::Vec2::ZERO && opacity == 1.0 {
         return add(ui);
     }
     let (clip, before) = (ui.clip_rect(), ui.opacity());
-    let offset = egui::vec2(0.0, down);
     ui.set_clip_rect(clip.translate(-offset));
     // Never quite nothing, which egui would take for hidden.
     ui.multiply_opacity(opacity.max(0.02));

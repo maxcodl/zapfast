@@ -609,11 +609,11 @@ pub fn badge(
     count: u32,
     muted: bool,
 ) -> f32 {
-    let number = RollingCount::new(ui, id, count, theme::semibold(11.0), palette.on_accent);
+    let (fill, ink) = palette.unread(muted);
+    let number = RollingCount::new(ui, id, count, theme::semibold(11.0), ink);
     let width = (number.width() + 12.0).max(BADGE);
     let center = pos2(at.x - (width - BADGE) / 2.0, at.y);
     let rect = Rect::from_center_size(center, vec2(width, BADGE));
-    let fill = if muted { palette.dim } else { palette.accent };
     ui.painter().rect_filled(rect, 10.0, fill);
     number.paint(ui, rect);
     width
@@ -706,7 +706,8 @@ pub fn icon_badge(
     ring: Option<Color32>,
     max_right: f32,
 ) -> Rect {
-    let number = RollingCount::new(ui, id, count, theme::semibold(9.0), palette.on_accent);
+    let (fill, ink) = palette.unread(false);
+    let number = RollingCount::new(ui, id, count, theme::semibold(9.0), ink);
     let size = vec2(
         (number.width() + 8.0).max(ICON_BADGE_HEIGHT),
         ICON_BADGE_HEIGHT,
@@ -719,7 +720,7 @@ pub fn icon_badge(
     if let Some(ring) = ring {
         painter.rect_filled(outer, outer.height() / 2.0, ring);
     }
-    painter.rect_filled(rect, rect.height() / 2.0, palette.accent);
+    painter.rect_filled(rect, rect.height() / 2.0, fill);
     number.paint(ui, rect);
     outer
 }
@@ -728,16 +729,16 @@ pub fn icon_badge(
 /// icon, as a letter this small blurs.
 pub fn mention_badge(ui: &Ui, palette: &Palette, at: egui::Pos2) -> f32 {
     let rect = Rect::from_center_size(at, Vec2::splat(BADGE));
-    ui.painter().circle_filled(at, BADGE / 2.0, palette.accent);
-    theme::paint_icon(ui, Icon::AtSign, rect, 12.0, palette.on_accent);
+    let (fill, ink) = palette.unread(false);
+    ui.painter().circle_filled(at, BADGE / 2.0, fill);
+    theme::paint_icon(ui, Icon::AtSign, rect, 12.0, ink);
     BADGE
 }
 
 /// Empty unread reminder: the same round as a count badge, with no digit.
 /// It takes a badge's width, so what stands beside it keeps the same gap.
 pub fn unread_dot(ui: &Ui, palette: &Palette, at: egui::Pos2, muted: bool) -> f32 {
-    let fill = if muted { palette.dim } else { palette.accent };
-    ui.painter().circle_filled(at, 5.0, fill);
+    ui.painter().circle_filled(at, 5.0, palette.unread(muted).0);
     BADGE
 }
 

@@ -1860,7 +1860,8 @@ fn hit_row(app: &mut App, ui: &mut egui::Ui, hit: &Message) {
             1,
         );
         if let Some((icon, at)) = icon {
-            widgets::paint_summary_icon(ui, icon, at, words.size().y, palette.dim);
+            let color = palette.details.preview_icon.unwrap_or(palette.dim);
+            widgets::paint_summary_icon(ui, icon, at, words.size().y, color);
         }
         words.paint(ui, pos2(x, line_y), palette.dim);
     }
@@ -2182,7 +2183,7 @@ fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
                 let color = if heard {
                     palette.heard()
                 } else {
-                    preview_color
+                    palette.details.preview_icon.unwrap_or(preview_color)
                 };
                 widgets::paint_summary_icon(ui, icon, at, words.size().y, color);
             }

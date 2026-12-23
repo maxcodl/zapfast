@@ -163,6 +163,9 @@ name or description, in the interface language or in English.
 - **Corner roundness** (100% by default): how round messages, the message box, the
   search field, the filters and the selected chat are, from square to twice
   the default.
+- **Sticker corners** (12 px by default): how round a square sticker, such as a
+  photo sent as one, is in a chat. A photo inside a see-through margin is
+  rounded too. Cut-out stickers keep their shape; 0 px keeps every corner sharp.
 - **Custom title bar** (Windows and Linux, off by default): ZapFast draws
   its own title bar instead of the desktop's. While it is off, Windows 11's
   title bar takes the theme's colours. The window buttons sit in the

@@ -246,7 +246,7 @@ pub fn first_page(recent: &[String]) -> Vec<&'static str> {
 /// An emoji's English search keywords from Unicode CLDR, lower case and
 /// separated by " | ", or nothing for an emoji CLDR does not annotate.
 /// `scripts/update-emoji-keywords.py` regenerates the data.
-fn keywords(emoji: &emojis::Emoji) -> &'static str {
+pub(crate) fn keywords(emoji: &emojis::Emoji) -> &'static str {
     static KEYWORDS: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         // The data names each emoji without its presentation selectors.
         let by_plain: HashMap<&str, &str> = include_str!("../../assets/emoji/keywords-en.tsv")
@@ -1476,17 +1476,20 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let mut delete_pack = None;
     let mut share_pack = None;
     if !query.is_empty() {
-        let found = crate::sticker_search::search(
-            &crate::sticker_search::Library {
-                recent: &app.stickers,
-                favorites: &app.stickers_saved,
-                packs: &app.sticker_packs,
-                received: &app.stickers_received,
-                emojis: &app.sticker_emojis,
-                tags: &app.settings.sticker_tags,
-            },
-            &query,
-        );
+        let found = match app.sticker_found.take() {
+            Some((searched, found)) if searched == query => found,
+            _ => crate::sticker_search::search(
+                &crate::sticker_search::Library {
+                    recent: &app.stickers,
+                    favorites: &app.stickers_saved,
+                    packs: &app.sticker_packs,
+                    received: &app.stickers_received,
+                    emojis: &app.sticker_emojis,
+                    tags: &app.settings.sticker_tags,
+                },
+                &query,
+            ),
+        };
         if found.is_empty() {
             shelf_hint(
                 ui,
@@ -1501,6 +1504,7 @@ fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                     sticker_grid(ui, palette, &found, Shelf::Pack, &grid, &mut choices);
                 });
         }
+        app.sticker_found = Some((query.clone(), found));
     } else {
         match &shelf {
             StickerShelf::Recent if app.stickers.is_empty() => {
@@ -1696,6 +1700,7 @@ fn tag_editor(
         } else {
             app.settings.sticker_tags.insert(path, text);
         }
+        app.sticker_found = None;
         app.actions.push(Action::SettingsChanged);
     } else if !cancel {
         app.sticker_tagging = Some((path, text));

@@ -73,14 +73,28 @@ from that base, so a theme can be as short as one accent colour. Colours are
 | `heard` | The playing position and microphone of a voice message that was heard |
 | `spotlight` | The light under the pointer on a chat; give it transparency, as in `#FFFFFF12` |
 | `close` | The Close button under the pointer, with the custom title bar on Windows |
+| `unheard` | The playing position and microphone of a voice message not heard yet |
+| `voice_bars` | The bars of a voice message, before they are played |
+| `hd` | The HD mark on photos and videos; may be see-through, as in `#0000008C` |
+| `hd_text` | The letters of the HD mark |
+| `reply` | The box around a quoted message; may be see-through |
+| `unread` | The count of unread messages, and the `@` beside it |
+| `preview_icon` | The small icons before a message in the chat list, such as a photo's |
+| `status` | What a status's picture or video lies on |
+| `doodles` | The drawings behind a chat; keep them faint, as in `#FFFFFF10` |
 
 When a theme sets some colours but not the chat ones, ZapFast works them out:
 `chat` follows `window`, `bubble_in` follows `surface`, `bubble_out` is
 `surface` tinted with `accent`, `link` and `read` follow `accent`, and
 `overlay` follows `panel`. That is why Spotifast palettes work as they are.
-Leave out the last four and `heard` follows `read`, `close` follows `danger`,
+Leave out the last thirteen and `heard` follows `read`, `close` follows `danger`,
 `spotlight` is a trace of `text`, and `edge` is a little lighter than the
-surface it runs along. **Edge lines** in Settings turns `edge` off in any theme.
+surface it runs along. `unheard` and `unread` follow `accent` (`unheard` is
+`text` on your own messages), `voice_bars` is a faint `secondary`, `reply` a
+faint `window`, `preview_icon` follows the preview's text, `doodles` is
+worked out from the background, `status` follows `chat`, and the HD mark is
+white on dark.
+**Edge lines** in Settings turns `edge` off in any theme.
 
 ## Trying it out
 

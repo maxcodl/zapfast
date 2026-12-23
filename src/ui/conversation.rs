@@ -75,6 +75,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
 fn conversation(app: &mut App, ui: &mut egui::Ui) {
     let Some(chat) = app.current_chat().cloned() else {
+        entering(ui.ctx(), None);
         super::banner(app, ui);
         super::voice_bar::show(app, ui);
         empty(app, ui);
@@ -118,7 +119,7 @@ fn conversation(app: &mut App, ui: &mut egui::Ui) {
         }
         let list = ui.available_rect_before_wrap().with_min_y(bar.top());
         ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
-            messages(app, ui, &chat, bar.height());
+            entering_messages(app, ui, &chat, bar.height());
         });
         // A vibrant window is flat, as Messages is: no shadows over the chat.
         return;
@@ -132,7 +133,7 @@ fn conversation(app: &mut App, ui: &mut egui::Ui) {
     if review.is_some() {
         super::attachment_preview::show(app, ui);
     } else {
-        messages(app, ui, &chat, 0.0);
+        entering_messages(app, ui, &chat, 0.0);
     }
     // Over the messages, which scroll under the header.
     widgets::paint_shadow_below(
@@ -3197,14 +3198,14 @@ fn hd_badge(ui: &egui::Ui, view: &View<'_>, message: &Message, media: &Media, pi
             vec2(8.0, 8.0)
         };
     let badge = Rect::from_min_size(at, vec2(26.0, 18.0));
-    ui.painter()
-        .rect_filled(badge, 5.0, Color32::from_black_alpha(140));
+    let (fill, ink) = view.palette.hd();
+    ui.painter().rect_filled(badge, 5.0, fill);
     ui.painter().text(
         badge.center(),
         Align2::CENTER_CENTER,
         "HD",
         theme::semibold(11.0),
-        Color32::WHITE,
+        ink,
     );
     ui.ctx().data_mut(|data| {
         data.insert_temp(
@@ -3586,7 +3587,7 @@ struct TextSelectionRows {
 
 /// The conversation's messages. `under` is how much of the list's top lies
 /// beneath the header, which a vibrant window lays over it.
-fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
+fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32, entering: f32) {
     let palette = app.palette;
     // Taken up front: `names_or` below borrows the rest of `app` for the
     // whole function, so a pending scroll must come out before that.
@@ -4961,7 +4962,8 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     let at_bottom = output.state.clamped_offset().y + output.inner_rect.height()
         >= output.content_size.y - 24.0;
     if let Some((layer, shapes, viewport)) = sliding {
-        let shift = arrival_shift(ui, chat, &conversation.messages, at_bottom, viewport);
+        let shift = arrival_shift(ui, chat, &conversation.messages, at_bottom, viewport)
+            + entering * ENTER_RISE;
         if shift > 0.0 {
             slide_shapes(ui.ctx(), layer, shapes, viewport, shift);
             let slide = Slide {
@@ -7361,7 +7363,7 @@ fn quote_colours(palette: &Palette, own: bool, tint: impl FnOnce() -> Color32) -
     }
     let tint = tint();
     QuoteColours {
-        fill: palette.window.gamma_multiply(0.35),
+        fill: palette.reply(),
         bar: tint,
         name: tint,
         text: palette.secondary,
@@ -11802,6 +11804,30 @@ fn fit_picture(width: f32, height: f32, max_width: f32, max_height: f32) -> Vec2
     )
 }
 
+/// Paints a sticker in `rect`. The square picture in it, if it has one, is
+/// drawn alone and rounded: everything around it is see-through.
+fn paint_sticker(
+    ui: &egui::Ui,
+    palette: &Palette,
+    image: egui::Image<'_>,
+    path: &Path,
+    rect: Rect,
+) {
+    let whole = Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0));
+    let corner = f32::from(palette.shape.sticker_corner);
+    let picture = (corner > 0.0)
+        .then(|| crate::sticker_shape::picture(ui.ctx(), path))
+        .flatten();
+    let (part, corner) = picture.map_or((whole, 0.0), |part| (part, corner));
+    let at = |point: egui::Pos2| rect.lerp_inside(point.to_vec2());
+    let shown = Rect::from_min_max(at(part.min), at(part.max));
+    image
+        .uv(part)
+        .fit_to_exact_size(shown.size())
+        .corner_radius(corner.min(shown.size().min_elem() / 2.0))
+        .paint_at(ui, shown);
+}
+
 /// Fits a sticker to the standard square size.
 fn fit_sticker(width: f32, height: f32) -> Vec2 {
     let (width, height) = if width > 0.0 && height > 0.0 {
@@ -11869,12 +11895,9 @@ fn picture(
                 let moving = view.animate && (sounding || response.hovered());
                 match animation::frame(ui, path, rect, moving) {
                     animation::Frame::Ready(texture) => {
-                        ui.painter().image(
-                            texture.id(),
-                            rect,
-                            Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
+                        let image =
+                            egui::Image::new(egui::load::SizedTexture::from_handle(&texture));
+                        paint_sticker(ui, &palette, image, path, rect);
                     }
                     frame => {
                         ui.painter().rect_filled(rect, radius, palette.surface);
@@ -11930,12 +11953,18 @@ fn picture(
                         .data_mut(|data| data.insert_temp(pixels_id, texture.size));
                 }
                 let size = fit(texture.size);
-                let response = ui.add(
-                    image
-                        .fit_to_exact_size(size)
-                        .corner_radius(if sticker.is_some() { 0.0 } else { radius })
-                        .sense(Sense::click()),
-                );
+                let response = if sticker.is_some() {
+                    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                    paint_sticker(ui, &palette, image, path, rect);
+                    response
+                } else {
+                    ui.add(
+                        image
+                            .fit_to_exact_size(size)
+                            .corner_radius(radius)
+                            .sense(Sense::click()),
+                    )
+                };
                 let rect = response.rect;
                 if response
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -12088,6 +12117,11 @@ fn picture(
         }
     }
     hd_badge(ui, view, message, media, rect);
+    // The picture has room to say that it failed, not why.
+    let response = match &media.state {
+        MediaState::Failed(reason) => response.on_hover_text(reason),
+        _ => response,
+    };
     let wants = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
@@ -13108,6 +13142,65 @@ fn attachment(
     }
 }
 
+/// How long a chat's messages take to appear once it opens, in seconds, and
+/// how far below their places they start.
+const ENTER_TIME: f32 = 0.22;
+const ENTER_RISE: f32 = 18.0;
+
+/// The chat drawn last, and how much of its entrance is done.
+#[derive(Clone, Debug)]
+struct Entrance {
+    chat: Option<ChatId>,
+    frame: u64,
+    done: f32,
+}
+
+/// How much of the way `chat`'s messages still have to come: 1 as it opens,
+/// 0 at rest. The chat a window starts with is simply there.
+fn entering(ctx: &egui::Context, chat: Option<&ChatId>) -> f32 {
+    let id = egui::Id::unique("chat-entrance");
+    let frame = ctx.cumulative_frame_nr();
+    let mut now = match ctx.data(|data| data.get_temp::<Entrance>(id)) {
+        Some(last) if last.chat.as_ref() == chat && last.frame + 1 >= frame => last,
+        Some(_) => Entrance {
+            chat: chat.cloned(),
+            frame,
+            done: 0.0,
+        },
+        None => Entrance {
+            chat: chat.cloned(),
+            frame,
+            done: 1.0,
+        },
+    };
+    if now.frame != frame {
+        // A slow first frame, laying out a long chat, does not use up the
+        // whole entrance; and a press finds the rows where they were drawn.
+        let (step, held) = ctx.input(|input| (input.stable_dt, input.pointer.any_down()));
+        if !held {
+            now.done = (now.done + step.min(1.0 / 30.0) / ENTER_TIME).min(1.0);
+        }
+        now.frame = frame;
+    }
+    let left = 1.0 - now.done;
+    if left > 0.0 && chat.is_some() {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|data| data.insert_temp(id, now));
+    left * left * left
+}
+
+/// The messages, fading in and rising into place when their chat has just
+/// opened. The wallpaper, the header and the composer stay as they are.
+fn entering_messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
+    let left = entering(ui.ctx(), Some(&chat.id));
+    let before = ui.opacity();
+    // Never quite nothing, which egui would take for hidden.
+    ui.multiply_opacity((1.0 - left).max(0.02));
+    messages(app, ui, chat, under, left);
+    ui.set_opacity(before);
+}
+
 /// How long a new message takes to slide in, in seconds.
 const ARRIVAL_SLIDE: f64 = 0.45;
 /// How long after a message arrives the rows may still move to make room.
@@ -13374,9 +13467,13 @@ fn voice_player(
     let heard = voice_note && message.status == Delivery::Played;
     let tint = if heard {
         palette.heard()
-    } else if voice_note && message.from_me {
-        // The accent would be lost on our own bubble, often a shade of it.
-        palette.text
+    } else if voice_note {
+        palette.unheard(if message.from_me {
+            // The accent would be lost on our own bubble, often a shade of it.
+            palette.text
+        } else {
+            palette.accent
+        })
     } else {
         palette.accent
     };
@@ -13476,7 +13573,7 @@ fn voice_player(
                 let ends = if voice_note { 10.0 } else { 6.0 };
                 let travel = (rect.width() - ends * 2.0).max(0.0);
                 let played_until = rect.left() + ends + fraction * travel;
-                let quiet = palette.secondary.gamma_multiply(0.45);
+                let quiet = palette.voice_bars();
                 let kind = if voice_note {
                     "voice-waveform"
                 } else {
@@ -13574,30 +13671,7 @@ fn voice_player(
                         theme::tabular(fastframe_fonts::Weight::Regular, 11.5),
                     ),
                 };
-                let shown = theme::text(ui, text, font, palette.secondary).rect;
-                duration = Some(shown);
-                // A dot beside the length until their voice message is heard,
-                // here or on another device.
-                if voice_note
-                    && !message.from_me
-                    && message.status != Delivery::Played
-                    && !matches!(media.state, MediaState::Failed(_))
-                {
-                    let dot = Rect::from_center_size(
-                        pos2(shown.right() + 7.0, shown.center().y),
-                        Vec2::splat(6.0),
-                    );
-                    ui.painter()
-                        .circle_filled(dot.center(), 3.0, palette.accent);
-                    // The time beside it keeps clear of the dot too.
-                    duration = Some(shown.union(dot));
-                    ui.ctx().data_mut(|data| {
-                        data.insert_temp(
-                            bubble_id(&view.chat.id, &message.id).with("unheard"),
-                            dot,
-                        );
-                    });
-                }
+                duration = Some(theme::text(ui, text, font, palette.secondary).rect);
             });
             column = drawn.response.rect;
             ui.add_space(before_medal - 10.0);

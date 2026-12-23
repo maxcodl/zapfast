@@ -137,6 +137,8 @@ impl Destination {
             Self::AllUnread => app.offers_all_unread(),
             Self::Archived => app.archived_count() > 0 || app.show_archived,
             Self::Locked => app.locked_count() > 0 || app.locked_folder_open(),
+            // A chat's own link still opens the page, which is then lit.
+            Self::Communities => app.settings.show_communities || app.page == Page::Communities,
             _ => true,
         }
     }
@@ -279,12 +281,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
         .filter(|destination| destination.offered(app))
         .collect();
         let foot = bottom.len() as f32 * (PLATE + GAP) + GAP + AVATAR + GAP;
-        let top = [
+        let top: Vec<Destination> = [
             Destination::Chats,
             Destination::Calls,
             Destination::Updates,
             Destination::Communities,
-        ];
+        ]
+        .into_iter()
+        .filter(|destination| destination.offered(app))
+        .collect();
         let minimum = top.len() as f32 * PLATE
             + (top.len() - 1) as f32 * GAP
             + foot

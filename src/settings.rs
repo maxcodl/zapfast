@@ -562,8 +562,12 @@ pub struct Settings {
     pub edge_lines: bool,
     /// The filter chips above the chat list.
     pub chat_filters: bool,
+    /// The Communities button in the rail.
+    pub show_communities: bool,
     /// Corner radii, in percent of their default.
     pub corner_roundness: u8,
+    /// The corner radius of square stickers, in points.
+    pub sticker_corner: u8,
     /// The words and emojis people tagged their stickers with, by file. They
     /// stay here: a sent sticker does not carry them.
     pub sticker_tags: std::collections::BTreeMap<std::path::PathBuf, String>,
@@ -834,7 +838,9 @@ impl Default for Settings {
             custom_titlebar: false,
             edge_lines: true,
             chat_filters: true,
+            show_communities: true,
             corner_roundness: 100,
+            sticker_corner: 12,
             sticker_tags: std::collections::BTreeMap::new(),
             interface_language: None,
             custom_theme: None,

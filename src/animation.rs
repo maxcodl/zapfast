@@ -489,7 +489,7 @@ fn image_limits() -> image::Limits {
 }
 
 /// Read a bounded encoded source even if its file grows while it is being read.
-fn image_source(path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn image_source(path: &Path) -> Option<Vec<u8>> {
     let file = std::fs::File::open(path).ok()?;
     if file.metadata().ok()?.len() > MAX_IMAGE_BYTES {
         return None;
@@ -502,7 +502,7 @@ fn image_source(path: &Path) -> Option<Vec<u8>> {
 }
 
 /// Header parsing enforces dimensions before the image or WebP canvas is allocated.
-fn image_reader(bytes: &[u8]) -> Option<image::ImageReader<std::io::Cursor<&[u8]>>> {
+pub(crate) fn image_reader(bytes: &[u8]) -> Option<image::ImageReader<std::io::Cursor<&[u8]>>> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;

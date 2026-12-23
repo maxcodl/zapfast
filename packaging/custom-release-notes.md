@@ -14,16 +14,18 @@ Windows may say it does not know this app, because it is not signed. Choose **Mo
 
 ## What's new
 
-- **HD mark.** A photo or video that will download in HD says so in its corner, with the HD file's real size, before you download it.
-- **Messages slide into place** when you send or receive them, and the ones above move up with them.
-- **Voice messages look like WhatsApp's:** rounded bars, a plain play button, and the sender's picture with a microphone.
-- **Icons in the chat list.** Photos, videos, voice messages, stickers and other attachments show their icon there, in replies and in search results.
+- **Statuses like on the phone.** They follow each other by themselves, glide in, and pictures and videos lie on your theme's own background. Answer one privately from the box under it. As on the phone, a status that comes up by itself counts as seen.
+- **Rounded stickers.** Square photo stickers get soft corners, set with **Settings > Appearance > Sticker corners**. Cut-out stickers keep their shape.
+- **Smooth chats.** Messages glide in when you open a chat or switch to another.
+- **Hide Communities** with a switch in **Settings > Appearance**.
+- **Nine more colours for themes,** such as `unheard`, `voice_bars`, `unread` and `reply`. The [theme guide](https://github.com/maxcodl/zapfast/blob/main/docs/_reference/themes.md) lists them all.
 
 ## Fixed
 
-- **Stickers use less memory.** They load at the size they are shown, moving ones share a fixed limit, and stickers that cannot be downloaded are no longer asked for over and over.
-- **Emoji and voice messages line up** with the text and buttons around them.
-- **A reply's corners match its message bubble** on photos and other media.
+- **Sticker search finds stickers.** Everyday words such as "happy", "love" or "laughing" work now.
+- **More sticker packs import.** A pack whose title has characters Windows does not allow no longer fails.
+- **Fewer stickers stuck on "Download failed".** ZapFast first looks for the same sticker on your PC and in your other chats. Point at one that still fails to see why.
+- **Voice messages** no longer show a dot beside their length. The colour alone tells which ones you have heard.
 
 ## Good to know
 

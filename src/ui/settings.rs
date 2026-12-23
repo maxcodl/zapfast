@@ -443,6 +443,7 @@ fn sections(app: &App) -> Vec<Section> {
         ),
         font_picker,
     );
+    appearance.row(translated(locale, "Language"), "", language_picker);
     appearance.row(
         translated(locale, "Wallpaper"),
         Text::default(),
@@ -483,15 +484,47 @@ fn sections(app: &App) -> Vec<Section> {
         ),
         |settings| &mut settings.chat_filters,
     );
+    appearance.toggle(
+        translated(locale, "Communities"),
+        translated(locale, "Show the Communities button at the left."),
+        |settings| &mut settings.show_communities,
+    );
     appearance.row(
         translated(locale, "Corner roundness"),
         translated(
             locale,
             "For messages, the message box, search field, filters and selected chats.",
         ),
-        roundness_slider,
+        |ui, app| {
+            slider(
+                ui,
+                app,
+                "Corner roundness",
+                0..=theme::MAX_ROUNDNESS,
+                10.0,
+                "%",
+                |settings| &mut settings.corner_roundness,
+            );
+        },
     );
-    appearance.row(translated(locale, "Language"), "", language_picker);
+    appearance.row(
+        translated(locale, "Sticker corners"),
+        translated(
+            locale,
+            "How round square stickers are in chats. Cut-out stickers keep their shape.",
+        ),
+        |ui, app| {
+            slider(
+                ui,
+                app,
+                "Sticker corners",
+                0..=theme::MAX_STICKER_CORNER,
+                2.0,
+                " px",
+                |settings| &mut settings.sticker_corner,
+            );
+        },
+    );
     appearance.row(
         translated(locale, "Icons"),
         translated(
@@ -2390,12 +2423,21 @@ fn about(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-fn roundness_slider(ui: &mut egui::Ui, app: &mut App) {
-    let label = crate::i18n::gettext(app.locale, "Corner roundness");
-    let mut value = app.settings.corner_roundness;
+/// A setting picked on a slider, with its value and `unit` beside it.
+fn slider(
+    ui: &mut egui::Ui,
+    app: &mut App,
+    label: &'static str,
+    range: std::ops::RangeInclusive<u8>,
+    step: f64,
+    unit: &str,
+    setting: fn(&mut crate::settings::Settings) -> &mut u8,
+) {
+    let label = crate::i18n::gettext(app.locale, label);
+    let mut value = *setting(&mut app.settings);
     let shown = theme::text(
         ui,
-        format!("{value}%"),
+        format!("{value}{unit}"),
         theme::medium(13.5),
         app.palette.text,
     );
@@ -2403,8 +2445,8 @@ fn roundness_slider(ui: &mut egui::Ui, app: &mut App) {
     let track = MENU_WIDTH - shown.rect.width() - ui.spacing().item_spacing.x;
     ui.spacing_mut().slider_width = track.min(ui.available_width());
     let response = ui.add(
-        egui::Slider::new(&mut value, 0..=theme::MAX_ROUNDNESS)
-            .step_by(10.0)
+        egui::Slider::new(&mut value, range)
+            .step_by(step)
             .show_value(false),
     );
     theme::reveal_focus(&response);
@@ -2412,7 +2454,7 @@ fn roundness_slider(ui: &mut egui::Ui, app: &mut App) {
         egui::WidgetInfo::slider(ui.is_enabled(), f64::from(value), label.as_ref())
     });
     if response.changed() {
-        app.settings.corner_roundness = value;
+        *setting(&mut app.settings) = value;
         app.actions.push(Action::SettingsChanged);
     }
 }

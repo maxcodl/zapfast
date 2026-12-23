@@ -1433,6 +1433,53 @@ fn animated_sticker_sample(app: &mut App) {
     app.stickers = animated.into_iter().chain(app.stickers.clone()).collect();
 }
 
+/// A photo sent as a sticker, one inside a see-through margin, and one cut
+/// out along its subject.
+fn sticker_corners_sample(app: &mut App) {
+    let dir = app.dirs.media_cache_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let photo = image::open(sample_files(app).0).map(|photo| photo.to_rgba8());
+    let (Ok(photo), Ok(emoji)) = (photo, tour::media::emoji_image('🐸', 440)) else {
+        return;
+    };
+    let placed = |picture: &image::RgbaImage, x: i64, y: i64| {
+        let mut canvas = image::RgbaImage::new(512, 512);
+        image::imageops::overlay(&mut canvas, picture, x, y);
+        canvas
+    };
+    let filter = image::imageops::FilterType::Triangle;
+    let resized = |width, height| image::imageops::resize(&photo, width, height, filter);
+    let stickers = [
+        ("square", placed(&resized(512, 512), 0, 0)),
+        ("margin", placed(&resized(512, 340), 0, 86)),
+        ("cut-out", placed(&emoji, 36, 36)),
+    ];
+    let id = SAMPLES[0].id;
+    let now = crate::util::now();
+    let mut messages = Vec::new();
+    for (at, (name, picture)) in stickers.iter().enumerate() {
+        let path = dir.join(format!("demo-corner-{name}.webp"));
+        if picture.save(&path).is_err() {
+            return;
+        }
+        let mut media = media("image/webp", 20_000, Some(512), Some(512));
+        media.path = Some(path);
+        messages.push(message(
+            id,
+            name,
+            true,
+            now - 180 + at as i64,
+            Content::Sticker {
+                media,
+                animated: false,
+                audio: None,
+            },
+        ));
+    }
+    app.conversations.entry(id.into()).or_default().messages = messages;
+    app.open_chat = Some(id.into());
+}
+
 /// Applies the UI state selected by `--demo-page`.
 fn interactive_sample(app: &mut App, with_image: bool) {
     use crate::model::{InteractiveButton, InteractiveCard};
@@ -4937,6 +4984,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>) {
             }
             "sticker-search" => sticker_sample(app, crate::model::StickerShelf::Recent, "laugh"),
             "sticker-animated" => animated_sticker_sample(app),
+            "sticker-corners" => sticker_corners_sample(app),
             "sticker-add" => sticker_sample(app, crate::model::StickerShelf::Add, ""),
             // A received sticker shown large, not yet a favorite, naming the
             // pack and publisher its file carries.
@@ -11142,6 +11190,7 @@ mod tests {
             "sticker-pack",
             "sticker-search",
             "sticker-animated",
+            "sticker-corners",
             "sticker-add",
             "sticker-view",
             "sticker-sound",
@@ -12889,7 +12938,8 @@ mod tests {
                 // The composer's controls sit between the card and the edge.
                 assert!(below > left, "{page}");
             } else {
-                assert_eq!(below, left, "{page}");
+                // The answer field takes one row of its own under the card.
+                assert_eq!(below, left + crate::ui::updates::REPLY_ROOM, "{page}");
             }
         }
     }
@@ -12915,6 +12965,74 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_eq!(app.video_status.as_deref(), Some("status-yael"));
+    }
+
+    /// A status stays its time and hands over to the next, then to the next
+    /// person with something new, then closes; and an answer being written
+    /// holds it.
+    #[test]
+    fn statuses_follow_each_other_by_themselves() {
+        let mut app = app();
+        apply_flags(&mut app, Some("updates"));
+        let now = crate::util::now();
+        let post = |id: &str, sender: usize, minutes: i64| crate::model::StatusUpdate {
+            id: id.into(),
+            sender: SAMPLES[sender].id.into(),
+            sender_name: Some(SAMPLES[sender].name.into()),
+            timestamp: now - minutes * 60,
+            from_me: false,
+            content: Content::text("A short one"),
+            background: None,
+            viewed: false,
+            download_failed: false,
+        };
+        app.statuses = vec![post("a1", 0, 3), post("a2", 0, 2), post("b1", 1, 5)];
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.actions
+            .push(crate::model::Action::OpenStatusSender(SAMPLES[0].id.into()));
+        let mut time = 10.0;
+        let mut seconds = |app: &mut App, seconds: f64| {
+            for _ in 0..(seconds / 0.05).round() as usize {
+                time += 0.05;
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1180.0, 780.0),
+                        )),
+                        time: Some(time),
+                        focused: true,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let ctx = ui.ctx().clone();
+                        app.window_focused = true;
+                        app.background_frame(&ctx);
+                        app.frame_ui(ui);
+                    },
+                );
+                output.textures_delta.clear();
+            }
+        };
+        let shown = |app: &App| {
+            let sender = app.status_viewer.clone()?;
+            Some((sender, app.status_index))
+        };
+        let (ada, next) = (SAMPLES[0].id.to_owned(), SAMPLES[1].id.to_owned());
+        seconds(&mut app, 4.0);
+        assert_eq!(shown(&app), Some((ada.clone(), 0)), "it stays a while");
+        seconds(&mut app, 2.0);
+        assert_eq!(shown(&app), Some((ada.clone(), 1)), "the next one follows");
+        app.status_reply = "On my way".into();
+        seconds(&mut app, 8.0);
+        assert_eq!(shown(&app), Some((ada, 1)), "an answer holds it");
+        app.status_reply.clear();
+        seconds(&mut app, 5.5);
+        assert_eq!(shown(&app), Some((next, 0)), "then the next person");
+        seconds(&mut app, 6.0);
+        assert_eq!(shown(&app), None, "then the list again");
+        assert!(app.statuses.iter().all(|status| status.viewed));
     }
 
     /// A poster's row in Updates puts its picture, name and the line under
@@ -12976,6 +13094,10 @@ mod tests {
         for (index, wanted) in [RTL_STATUS, RTL_STATUS_CAPTION].into_iter().enumerate() {
             app.status_index = index;
             render(&mut app, &ctx);
+            // Until the post has glided to its place.
+            for _ in 0..30 {
+                frame_sized(&mut app, &ctx, 780.0, Vec::new());
+            }
             let shapes = frame_sized(&mut app, &ctx, 780.0, Vec::new());
             let mut found = Vec::new();
             for shape in &shapes {
@@ -16905,6 +17027,41 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    /// Only the square picture in a sticker is rounded, by as much as chosen.
+    #[test]
+    fn square_stickers_are_rounded_and_cut_out_ones_are_not() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        apply_flags(&mut app, Some("sticker-corners"));
+        let drawn = |app: &mut App| -> Vec<(egui::Vec2, u8)> {
+            // The files are read on threads of their own.
+            for _ in 0..40 {
+                render(app, &ctx);
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            frame_sized(app, &ctx, 780.0, Vec::new())
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(shape) if shape.brush.is_some() => {
+                        Some((shape.rect.size(), shape.corner_radius.nw))
+                    }
+                    _ => None,
+                })
+                .filter(|(size, _)| size.x > 150.0)
+                .collect()
+        };
+        let round = drawn(&mut app);
+        assert_eq!(round.len(), 3, "{round:?}");
+        assert_eq!(round[0].1, 12, "a photo");
+        assert_eq!(round[1].1, 12, "a photo inside a margin");
+        assert!(round[1].0.y < round[0].0.y * 0.7, "without it: {round:?}");
+        assert_eq!(round[2], (round[0].0, 0), "a cut-out one, whole");
+        app.settings.sticker_corner = 0;
+        let sharp = drawn(&mut app);
+        assert!(sharp.iter().all(|sticker| *sticker == (round[0].0, 0)));
     }
 
     /// A sticker whose file was deleted is forgotten and downloads again on
@@ -29853,6 +30010,77 @@ mod bubble_detail_tests {
         assert!(badge(&ctx, "photos-out").is_none());
     }
 
+    /// Switching chats fades the new one's messages in while they rise a
+    /// little; the chat the window starts with is there at once.
+    #[test]
+    fn a_chat_glides_in_when_it_is_opened() {
+        let mut app = app();
+        let words = |chat: &str| format!("glide {chat}");
+        let chats = [SAMPLES[0].id, SAMPLES[1].id];
+        for chat in chats {
+            let last = message(
+                chat,
+                "glide",
+                false,
+                crate::util::now(),
+                Content::text(words(chat)),
+            );
+            let messages = &mut app.conversations.get_mut(chat).unwrap().messages;
+            messages.push(last);
+        }
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let mut time = 10.0;
+        let mut drawn = |app: &mut App, chat: &str| {
+            time += 0.03;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1180.0, 780.0),
+                    )),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    app.background_frame(&ctx);
+                    app.frame_ui(ui);
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == words(chat) => {
+                        // Fading takes the letters' own colour with it.
+                        let mesh = &text.galley.rows[0].visuals.mesh;
+                        let alpha = mesh.vertices[0].color.a();
+                        Some((text.pos.y, f32::from(alpha) / 255.0))
+                    }
+                    _ => None,
+                })
+        };
+        for (n, chat) in [chats[0], chats[1], chats[0]].into_iter().enumerate() {
+            app.open_chat = Some(chat.into());
+            app.scroll_to_bottom = true;
+            let seen: Vec<_> = (0..20).filter_map(|_| drawn(&mut app, chat)).collect();
+            let rest = *seen.last().expect("the last message is drawn");
+            assert_eq!(rest.1, 1.0, "{seen:?}");
+            let faded = seen.iter().filter(|(_, opacity)| *opacity < 1.0).count();
+            if n == 0 {
+                assert_eq!(faded, 0, "the first chat is simply there: {seen:?}");
+                continue;
+            }
+            assert!((3..12).contains(&faded), "it takes a moment: {seen:?}");
+            assert!(
+                seen.iter().any(|(y, _)| *y > rest.0 + 3.0),
+                "it rises: {seen:?}"
+            );
+        }
+    }
+
     /// A message sent or received at the end of a chat slides up into place
     /// and then rests; opening a chat or receiving many at once does not move.
     #[test]
@@ -29961,13 +30189,15 @@ mod bubble_detail_tests {
         );
     }
 
-    /// Their voice message carries a dot until it is heard; ours never does.
+    /// A voice message changes from one of the theme's colours to the other
+    /// once it is heard, and nothing else marks it.
     #[test]
-    fn an_unheard_voice_message_has_a_dot() {
-        for (from_me, status, dot) in [
-            (false, Delivery::None, true),
-            (false, Delivery::Played, false),
-            (true, Delivery::Read, false),
+    fn a_voice_message_is_told_heard_from_unheard_by_its_colour() {
+        for (from_me, status) in [
+            (false, Delivery::None),
+            (false, Delivery::Played),
+            (true, Delivery::Read),
+            (true, Delivery::Played),
         ] {
             let mut app = app();
             apply_flags(&mut app, Some("audio-types"));
@@ -29978,22 +30208,94 @@ mod bubble_detail_tests {
             }
             let ctx = egui::Context::default();
             app.attach(&ctx);
-            frames(&mut app, &ctx, egui::vec2(1180.0, 780.0));
+            let shapes = frames(&mut app, &ctx, egui::vec2(1180.0, 780.0));
             let bubble = crate::ui::conversation::bubble_id(&chat, "audio-original");
-            let shown = rect(&ctx, bubble.with("unheard"));
-            assert_eq!(shown.is_some(), dot, "from me: {from_me}, {status:?}");
-            if let Some(shown) = shown {
-                let frame = rect(&ctx, bubble.with("rect")).expect("voice bubble drawn");
-                assert!(frame.contains_rect(shown), "the dot is inside its bubble");
-            }
-            assert!(
-                rect(
-                    &ctx,
-                    crate::ui::conversation::bubble_id(&chat, "audio-file").with("unheard")
-                )
-                .is_none(),
-                "an audio file has no dot"
+            let frame = rect(&ctx, bubble.with("rect")).expect("voice bubble drawn");
+            let palette = app.palette.on_bubble(from_me);
+            let unheard = palette.unheard(if from_me {
+                palette.text
+            } else {
+                palette.accent
+            });
+            let heard = palette.heard();
+            assert_ne!(unheard, heard);
+            let expected = if status == Delivery::Played {
+                heard
+            } else {
+                unheard
+            };
+            let dots: Vec<_> = shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Circle(circle)
+                        if frame.contains(circle.center)
+                            && [unheard, heard].contains(&circle.fill) =>
+                    {
+                        Some((circle.radius, circle.fill))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(dots, [(6.0, expected)], "from me: {from_me}, {status:?}");
+        }
+    }
+
+    /// Typed into the search box of the whole window, as a person does it.
+    #[test]
+    fn everyday_words_typed_in_the_sticker_search_find_stickers() {
+        let mut app = app();
+        sticker_sample(&mut app, crate::model::StickerShelf::Recent, "");
+        let all: Vec<_> = app.sticker_emojis.keys().cloned().collect();
+        for path in all {
+            app.sticker_emojis.insert(path, vec!["😂".to_owned()]);
+        }
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let size = egui::vec2(1180.0, 780.0);
+        frames(&mut app, &ctx, size);
+        let run = |app: &mut App, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    app.background_frame(&ctx);
+                    app.frame_ui(ui);
+                },
             );
+            output.textures_delta.clear();
+        };
+        let field = ctx
+            .read_response(egui::Id::unique("sticker-search"))
+            .expect("the search box is drawn")
+            .rect
+            .center();
+        run(&mut app, vec![egui::Event::PointerMoved(field)]);
+        for pressed in [true, false] {
+            run(
+                &mut app,
+                vec![egui::Event::PointerButton {
+                    pos: field,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        for letter in "funny".chars() {
+            run(&mut app, vec![egui::Event::Text(letter.to_string())]);
+        }
+        assert_eq!(app.sticker_search, "funny", "every letter lands in the box");
+        // Only what this frame draws counts, not the shelf from before.
+        let tile = crate::ui::picker::first_tile_id();
+        for (query, found) in [("funny", true), ("zzzz", false)] {
+            app.sticker_search = query.into();
+            ctx.data_mut(|data| data.remove::<egui::Rect>(tile));
+            run(&mut app, Vec::new());
+            assert_eq!(rect(&ctx, tile).is_some(), found, "{query}");
         }
     }
 

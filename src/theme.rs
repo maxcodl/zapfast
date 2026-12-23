@@ -82,6 +82,15 @@ pub struct Details {
     pub heard: Option<Color32>,
     pub spotlight: Option<Color32>,
     pub close: Option<Color32>,
+    pub unheard: Option<Color32>,
+    pub voice_bars: Option<Color32>,
+    pub hd: Option<Color32>,
+    pub hd_text: Option<Color32>,
+    pub reply: Option<Color32>,
+    pub unread: Option<Color32>,
+    pub preview_icon: Option<Color32>,
+    pub doodles: Option<Color32>,
+    pub status: Option<Color32>,
 }
 
 /// The shape of message bubbles.
@@ -101,6 +110,8 @@ pub enum BubbleStyle {
 
 /// Up to twice as round as drawn by default.
 pub const MAX_ROUNDNESS: u8 = 200;
+/// The roundest corner of a square sticker, in points.
+pub const MAX_STICKER_CORNER: u8 = 60;
 
 /// What the person chose about shapes, carried with the colours to whatever
 /// is drawn with them. No part of a theme file.
@@ -110,6 +121,8 @@ pub struct Shape {
     pub edge_lines: bool,
     /// Corner radii, in percent of their default.
     pub roundness: u8,
+    /// The corner radius of square stickers, in points.
+    pub sticker_corner: u8,
 }
 
 impl Default for Shape {
@@ -117,6 +130,7 @@ impl Default for Shape {
         Self {
             edge_lines: true,
             roundness: 100,
+            sticker_corner: 12,
         }
     }
 }
@@ -420,6 +434,10 @@ impl Palette {
                     .details
                     .heard
                     .map(|heard| readable_on(fill, heard, self.text, 3.0)),
+                unheard: self
+                    .details
+                    .unheard
+                    .map(|unheard| readable_on(fill, unheard, self.text, 3.0)),
                 ..self.details
             },
             accent,
@@ -508,6 +526,67 @@ impl Palette {
         self.details.heard.unwrap_or(self.read)
     }
 
+    /// A voice message nobody has heard yet, or `fallback` where the theme
+    /// names no colour for it.
+    pub fn unheard(&self, fallback: Color32) -> Color32 {
+        self.details.unheard.unwrap_or(fallback)
+    }
+
+    /// The bars of a voice message that are not played yet.
+    pub fn voice_bars(&self) -> Color32 {
+        self.details
+            .voice_bars
+            .unwrap_or_else(|| self.secondary.gamma_multiply(0.45))
+    }
+
+    /// The HD mark on a picture, and its letters. It lies on photos, which
+    /// no palette colours, so by default it is white on dark in every theme.
+    pub fn hd(&self) -> (Color32, Color32) {
+        (
+            self.details.hd.unwrap_or(Color32::from_black_alpha(140)),
+            self.details.hd_text.unwrap_or(Color32::WHITE),
+        )
+    }
+
+    /// The box around a quoted message.
+    pub fn reply(&self) -> Color32 {
+        self.details
+            .reply
+            .unwrap_or_else(|| self.window.gamma_multiply(0.35))
+    }
+
+    /// An unread count and what is written on it. A muted chat's stays dim.
+    pub fn unread(&self, muted: bool) -> (Color32, Color32) {
+        match self.details.unread {
+            _ if muted => (self.dim, self.on_accent),
+            Some(fill) => (fill, self.most_readable_on(fill)),
+            None => (self.accent, self.on_accent),
+        }
+    }
+
+    /// What a status's picture or video lies on, the chat background unless
+    /// the theme names a colour, and a palette whose text reads there.
+    pub fn status(&self) -> (Color32, Self) {
+        let fill = self.details.status.unwrap_or(self.chat);
+        let palette = if contrast(self.text, fill) >= 4.5 {
+            *self
+        } else if self.dark {
+            Self::light()
+        } else {
+            Self::dark()
+        };
+        (fill, palette)
+    }
+
+    /// The window's or the text's colour, whichever reads best on `fill`.
+    fn most_readable_on(&self, fill: Color32) -> Color32 {
+        if contrast(self.window, fill) >= contrast(self.text, fill) {
+            self.window
+        } else {
+            self.text
+        }
+    }
+
     /// The light under the pointer on a chat row, at its brightest.
     pub fn spotlight(&self) -> Color32 {
         self.details
@@ -518,12 +597,7 @@ impl Palette {
     /// The window's Close button under the pointer, and its icon there.
     pub fn close(&self) -> (Color32, Color32) {
         let fill = self.details.close.unwrap_or(self.danger);
-        let icon = if contrast(self.window, fill) >= contrast(self.text, fill) {
-            self.window
-        } else {
-            self.text
-        };
-        (fill, icon)
+        (fill, self.most_readable_on(fill))
     }
 
     /// Group-sender color derived from the avatar hue.
@@ -581,6 +655,15 @@ impl fastframe_theme::Palette for Palette {
             "heard" => self.details.heard = Some(color),
             "spotlight" => self.details.spotlight = Some(color),
             "close" => self.details.close = Some(color),
+            "unheard" => self.details.unheard = Some(color),
+            "voice_bars" => self.details.voice_bars = Some(color),
+            "hd" => self.details.hd = Some(color),
+            "hd_text" => self.details.hd_text = Some(color),
+            "reply" => self.details.reply = Some(color),
+            "unread" => self.details.unread = Some(color),
+            "preview_icon" => self.details.preview_icon = Some(color),
+            "doodles" => self.details.doodles = Some(color),
+            "status" => self.details.status = Some(color),
             _ => return false,
         }
         true
@@ -1812,6 +1895,32 @@ mod tests {
         assert_eq!(plain.heard(), plain.read);
         assert_eq!(plain.close(), (plain.danger, plain.window));
         assert_eq!(plain.spotlight(), plain.text.gamma_multiply(0.07));
+        assert_eq!(plain.unheard(plain.accent), plain.accent);
+        assert_eq!(plain.voice_bars(), plain.secondary.gamma_multiply(0.45));
+        assert_eq!(plain.hd(), (Color32::from_black_alpha(140), Color32::WHITE));
+        assert_eq!(plain.reply(), plain.window.gamma_multiply(0.35));
+        assert_eq!(plain.unread(false), (plain.accent, plain.on_accent));
+        for palette in [Palette::dark(), Palette::light()] {
+            let (fill, on_it) = palette.status();
+            assert_eq!(fill, palette.chat, "the theme's own background");
+            assert!(contrast(fill, on_it.text) >= 4.5, "a caption reads on it");
+        }
+
+        let newer: Palette = fastframe_theme::parse_palette(
+            r##"{"colors":{"unheard":"#00ff00","voice_bars":"#010101","hd":"#020202","hd_text":"#030303","reply":"#040404","unread":"#ffee00","preview_icon":"#050505","doodles":"#060606"}}"##,
+        )
+        .unwrap();
+        assert_eq!(newer.unheard(newer.accent), Color32::GREEN);
+        assert_eq!(newer.voice_bars(), Color32::from_gray(1));
+        assert_eq!(newer.hd(), (Color32::from_gray(2), Color32::from_gray(3)));
+        assert_eq!(newer.reply(), Color32::from_gray(4));
+        let (fill, number) = newer.unread(false);
+        assert_eq!(fill, Color32::from_rgb(0xff, 0xee, 0));
+        assert!(
+            contrast(fill, number) >= 4.5,
+            "the count reads on its colour"
+        );
+        assert_eq!(newer.unread(true), (newer.dim, newer.on_accent));
 
         let mut own: Palette = fastframe_theme::parse_palette(
             r##"{"colors":{"edge":"#010203","heard":"#ffcc00","spotlight":"#ffffff20","close":"#400000"}}"##,
@@ -1846,6 +1955,7 @@ mod tests {
         palette.shape = Shape {
             edge_lines: false,
             roundness: 0,
+            ..Shape::default()
         };
         assert_eq!(palette.raised_edge(palette.panel), palette.panel);
         assert_eq!(palette.rounded(24.0), 0.0);
@@ -2191,6 +2301,15 @@ mod tests {
             "heard",
             "spotlight",
             "close",
+            "unheard",
+            "voice_bars",
+            "hd",
+            "hd_text",
+            "reply",
+            "unread",
+            "preview_icon",
+            "doodles",
+            "status",
         ] {
             let mut palette = Palette::dark();
             assert!(

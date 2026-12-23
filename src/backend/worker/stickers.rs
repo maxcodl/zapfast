@@ -167,7 +167,7 @@ pub(super) const UNARCHIVE_SETTING_RECOVERED: &str = "unarchive_setting_recovere
 /// A favorite sticker the phone told us about, fetched by its references.
 /// The filehash is the plaintext SHA-256, which an unencrypted sticker (one
 /// the phone has no media key for) needs to be fetched at all.
-struct FavoriteDownload {
+pub(super) struct FavoriteDownload {
     action: wa::sync_action_value::StickerAction,
     file_sha256: Vec<u8>,
 }
@@ -324,7 +324,7 @@ fn archived_hash(sticker: &crate::archive::ArchivedSticker) -> String {
 /// The archive's stickers by content hash.
 #[derive(Default)]
 pub(super) struct ArchivedStickers {
-    /// Files of the stickers we sent, newest first.
+    /// Files of the stickers in chats, the ones we sent first, newest first.
     copies: HashMap<String, Vec<PathBuf>>,
     /// The newest CDN references of each sticker.
     actions: HashMap<String, wa::sync_action_value::StickerAction>,
@@ -336,6 +336,12 @@ impl ArchivedStickers {
         for sticker in archive
             .recent_stickers(REFERENCE_SEARCH, true)
             .unwrap_or_default()
+            .into_iter()
+            .chain(
+                archive
+                    .recent_stickers(REFERENCE_SEARCH, false)
+                    .unwrap_or_default(),
+            )
         {
             if let Some((hash, _)) = sticker.raw.as_deref().and_then(sticker_of_raw) {
                 found.copies.entry(hash).or_default().push(sticker.path);
@@ -353,6 +359,11 @@ impl ArchivedStickers {
         }
         found
     }
+}
+
+/// Whether the file at `path` is the sticker with this content hash, whole.
+fn holds_sticker(path: &Path, hash: &str) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| super::super::sticker_store::content_hash(&bytes) == hash)
 }
 
 /// The content hash and references of a stored sticker message.
@@ -808,9 +819,37 @@ impl Worker {
         }
     }
 
-    /// A file on this computer holding the sticker with this content hash: in
-    /// the phone's recent stickers, stickers from chats, or a pack.
-    fn local_sticker_copy(&mut self, hash: &str) -> Option<PathBuf> {
+    /// Where else a sticker message's file may be had, before the phone is
+    /// asked for it: a copy already on this computer, which costs the servers
+    /// nothing, and the newest other place WhatsApp keeps the same sticker.
+    pub(super) fn sticker_elsewhere(
+        &mut self,
+        sticker: &wa::message::StickerMessage,
+    ) -> (Option<PathBuf>, Option<FavoriteDownload>) {
+        let Some(file_sha256) = sticker.file_sha256.clone() else {
+            return (None, None);
+        };
+        let Some(hash) = sticker_hash(Some(&file_sha256), None) else {
+            return (None, None);
+        };
+        let saved = self.dirs.saved_sticker_dir().join(format!("{hash}.webp"));
+        let copy = Some(saved)
+            .into_iter()
+            .chain(self.sticker_copies(&hash))
+            .find(|path| holds_sticker(path, &hash));
+        let other = self
+            .sticker_references(&hash)
+            .filter(|action| fetchable(action) && action.direct_path != sticker.direct_path)
+            .map(|action| FavoriteDownload {
+                action,
+                file_sha256,
+            });
+        (copy, other)
+    }
+
+    /// Files that may hold the sticker with this content hash, among the
+    /// phone's recent stickers and those in chats.
+    fn sticker_copies(&mut self, hash: &str) -> Vec<PathBuf> {
         let mut candidates: Vec<PathBuf> = Vec::new();
         if let Ok(phone) = self.archive.phone_stickers() {
             candidates.extend(
@@ -823,6 +862,13 @@ impl Worker {
         if let Some(copies) = self.archived_stickers().copies.get(hash) {
             candidates.extend(copies.iter().cloned());
         }
+        candidates
+    }
+
+    /// A file on this computer holding the sticker with this content hash: in
+    /// the phone's recent stickers, stickers from chats, or a pack.
+    fn local_sticker_copy(&mut self, hash: &str) -> Option<PathBuf> {
+        let mut candidates = self.sticker_copies(hash);
         candidates.extend(
             self.sticker_packs()
                 .into_iter()
@@ -832,10 +878,9 @@ impl Worker {
                         .is_some_and(|stem| stem.to_string_lossy() == hash)
                 }),
         );
-        candidates.into_iter().find(|path| {
-            std::fs::read(path)
-                .is_ok_and(|bytes| super::super::sticker_store::content_hash(&bytes) == hash)
-        })
+        candidates
+            .into_iter()
+            .find(|path| holds_sticker(path, hash))
     }
 
     /// Fetches favorites the phone named whose files never arrived, such as
@@ -1953,6 +1998,34 @@ mod tests {
         worker.fetch_missing_favorites();
         let saved = worker.dirs.saved_sticker_dir().join(format!("{hash}.webp"));
         assert_eq!(std::fs::read(saved).ok(), Some(bytes));
+    }
+
+    /// A sticker in a chat whose own file is gone is taken from a copy already
+    /// here, but only one that is whole.
+    #[tokio::test]
+    async fn a_sticker_message_is_served_from_a_copy_on_this_computer() {
+        let (mut worker, root, _events, _commands) = sticker_worker();
+        let bytes = sticker_bytes("sent before");
+        let hash = crate::backend::sticker_store::content_hash(&bytes);
+        let mut sticker = wa::message::StickerMessage::default();
+        sticker.file_sha256 = digest_of_hash(&hash);
+        assert!(worker.sticker_elsewhere(&sticker).0.is_none(), "none yet");
+
+        let dir = worker.dirs.saved_sticker_dir();
+        std::fs::create_dir_all(&dir).expect("folder");
+        let saved = dir.join(format!("{hash}.webp"));
+        std::fs::write(&saved, b"cut short").expect("writes");
+        assert!(worker.sticker_elsewhere(&sticker).0.is_none(), "not whole");
+
+        std::fs::write(&saved, &bytes).expect("writes");
+        let copy = worker.sticker_elsewhere(&sticker).0;
+        assert_eq!(copy.as_ref(), Some(&saved));
+        let target = root.path().join("cache").join("sticker.webp");
+        super::super::copy_sticker(&saved, &target)
+            .await
+            .expect("copies");
+        assert_eq!(std::fs::read(&target).ok(), Some(bytes));
+        assert!(saved.exists(), "the favorite stays where it is");
     }
 
     /// Favorites with no copy here wait their turn instead of all going to

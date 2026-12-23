@@ -812,6 +812,10 @@ pub struct App {
     pub sticker_shelf: StickerShelf,
     /// Text in the sticker search field.
     pub sticker_search: String,
+    /// What the last search found, until the words, the stickers or their
+    /// tags change: thousands of stickers take too long to go through anew
+    /// every frame.
+    pub sticker_found: Option<(String, Vec<PathBuf>)>,
     /// The sticker whose tags are being edited, and what is typed for it.
     pub sticker_tagging: Option<(PathBuf, String)>,
     /// Emojis each listed sticker is tagged with.
@@ -1858,6 +1862,7 @@ impl App {
             gif_error: None,
             sticker_shelf: StickerShelf::default(),
             sticker_search: String::new(),
+            sticker_found: None,
             sticker_tagging: None,
             sticker_emojis: std::collections::HashMap::new(),
             sticker_pack_name: String::new(),
@@ -2203,6 +2208,7 @@ impl App {
         self.sticker_shelf = StickerShelf::default();
         self.sticker_view = None;
         self.sticker_emojis.clear();
+        self.sticker_found = None;
         self.sticker_pack_created = None;
         self.account_menu = false;
         // The info panel shows the previous account's chat and its listing.
@@ -2455,6 +2461,8 @@ impl App {
             // Messages draws its conversations on a plain background.
             doodles: self.settings.show_wallpaper
                 && self.palette.bubbles != crate::theme::BubbleStyle::Messages,
+            // Picked for the theme's own background, not a chat theme's.
+            ink: self.palette.details.doodles.filter(|_| theme.is_none()),
             image: (theme.is_none() && self.account().settings.wallpaper_image.is_some())
                 .then(|| self.wallpaper_image.ready())
                 .flatten(),
@@ -3259,7 +3267,7 @@ impl App {
     /// Whether the person sees the Updates viewer now: the account is on
     /// screen, the window is shown and focused (it is not while the app is
     /// locked), and the viewer is not behind the composer.
-    fn status_viewer_seen(&self) -> bool {
+    pub(crate) fn status_viewer_seen(&self) -> bool {
         !self.events_hidden
             && !self.window_hidden
             && self.window_focused
@@ -5158,6 +5166,7 @@ impl App {
                     return;
                 }
                 self.sticker_emojis = emojis;
+                self.sticker_found = None;
                 // Show a pack made here as soon as it exists. Packs list
                 // newest first, so the first match is the new one.
                 if let Some(name) = self.sticker_pack_created.take() {
@@ -8330,6 +8339,10 @@ impl App {
                 .settings
                 .corner_roundness
                 .min(crate::theme::MAX_ROUNDNESS),
+            sticker_corner: self
+                .settings
+                .sticker_corner
+                .min(crate::theme::MAX_STICKER_CORNER),
         }
     }
 
@@ -8603,8 +8616,43 @@ impl App {
                 self.status_composing = false;
                 self.status_viewer = Some(sender);
                 self.status_index = 0;
+                self.status_reply.clear();
             }
-            Action::CloseStatusViewer => self.status_viewer = None,
+            Action::CloseStatusViewer => {
+                self.status_viewer = None;
+                self.status_reply.clear();
+            }
+            Action::StatusEnded => {
+                let last = self.shown_run().map_or(0, |run| run.len() - 1);
+                let new = self.status_groups().into_iter().find(|group| {
+                    !group.ours()
+                        && Some(&group.sender) != self.status_viewer.as_ref()
+                        && group.statuses.iter().any(|status| !status.viewed)
+                });
+                let next = if self.status_index < last {
+                    Action::NextStatus
+                } else if let Some(group) = new {
+                    Action::OpenStatusSender(group.sender)
+                } else {
+                    Action::CloseStatusViewer
+                };
+                self.apply(next, ctx);
+            }
+            Action::ReplyStatus { sender, id, text } => {
+                self.status_reply.clear();
+                self.backend.send(Command::SendText {
+                    chat: sender,
+                    text,
+                    quoting: Some(crate::model::ReplyTarget {
+                        id,
+                        chat: Some(crate::model::STATUS_CHAT.to_owned()),
+                    }),
+                    mentions: Vec::new(),
+                    preview: None,
+                });
+                let said = crate::i18n::gettext(self.locale, "Sending your reply…").into_owned();
+                self.toast(said);
+            }
             Action::NextStatus => {
                 let last = self.shown_run().map_or(0, |run| run.len() - 1);
                 self.status_index = (self.status_index + 1).min(last);
@@ -30037,6 +30085,39 @@ mod name_tests {
 
     /// A status's video plays in the Updates viewer even though no chat
     /// owns it, and stops once the viewer leaves its post.
+    #[test]
+    fn a_status_is_answered_in_a_private_message_that_quotes_it() {
+        let mut app = app();
+        let (backend, mut commands) = Backend::recording();
+        app.backend = backend;
+        app.status_reply = "Lovely".into();
+        app.apply(
+            Action::ReplyStatus {
+                sender: "1@s.whatsapp.net".into(),
+                id: "status-1".into(),
+                text: "Lovely".into(),
+            },
+            &egui::Context::default(),
+        );
+        assert!(app.status_reply.is_empty());
+        let Command::SendText {
+            chat,
+            text,
+            quoting: Some(quoting),
+            ..
+        } = commands.try_recv().expect("sent")
+        else {
+            panic!("a text is sent");
+        };
+        assert_eq!(
+            (chat.as_str(), text.as_str()),
+            ("1@s.whatsapp.net", "Lovely")
+        );
+        assert_eq!(quoting.id, "status-1");
+        assert_eq!(quoting.chat.as_deref(), Some(crate::model::STATUS_CHAT));
+        assert!(commands.try_recv().is_err(), "once");
+    }
+
     #[test]
     fn a_status_video_plays_until_the_viewer_leaves_its_post() {
         let mut app = app();
