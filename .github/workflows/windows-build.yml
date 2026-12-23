@@ -51,12 +51,14 @@ jobs:
           $version = (cargo pkgid --locked) -replace '.*[#@]'
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$version" "/DBuild=$env:GITHUB_RUN_NUMBER" "/DBinary=$PWD\target\release\zapfast.exe" "/DOutputDir=$PWD\target\release" packaging\windows\zapfast-custom.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Pack the portable copy
+        run: Compress-Archive target\release\zapfast.exe, LICENSE, THIRD-PARTY-NOTICES.md "target\release\ZapFast-$env:GITHUB_RUN_NUMBER-portable.zip"
       - uses: actions/upload-artifact@v7
         with:
           name: zapfast-windows
           path: |
-            target/release/zapfast.exe
-            target/release/ZapFast-custom-${{ github.run_number }}-setup.exe
+            target/release/ZapFast-${{ github.run_number }}-installer.exe
+            target/release/ZapFast-${{ github.run_number }}-portable.zip
           if-no-files-found: error
 
   # Only a build whose tests passed is published. The tag must not start with
@@ -77,7 +79,8 @@ jobs:
           name: zapfast-windows
           path: dist
       - run: |
-          gh release create "$TAG" dist/*.exe LICENSE THIRD-PARTY-NOTICES.md \
+          sed '1d; s/{BUILD}/${{ github.run_number }}/g' packaging/custom-release-notes.md > notes.md
+          gh release create "$TAG" dist/ZapFast-*-installer.exe dist/ZapFast-*-portable.zip \
             --target "$GITHUB_SHA" --latest \
             --title "ZapFast custom build ${{ github.run_number }}" \
-            --notes "Unofficial Windows build of this fork. Quit ZapFast from its tray icon, then run the setup file, or replace zapfast.exe with this one. $(git log -1 --format=%s)"
+            --notes-file notes.md
