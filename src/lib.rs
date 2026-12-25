@@ -52,6 +52,7 @@ pub mod office;
 pub mod opener;
 pub mod paths;
 pub mod pdf;
+pub mod popup;
 pub mod posts;
 pub mod privacy;
 pub mod proxy;

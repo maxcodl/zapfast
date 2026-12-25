@@ -1384,6 +1384,21 @@ On Linux, when the click brings the window back from the tray, or reopens it
 on Wayland to bring it forward, the window uses the activation token the
 desktop sent with the click, so GNOME's busy cursor stops as soon as it
 appears.
+On Windows, notifications show in ZapFast's own popups, in the colours of your
+theme. A message's popup shows its text and, once downloaded, its photo or
+sticker, with **Reply** (type and press Enter, without opening ZapFast),
+**Mark as read** and **Mute** (for eight hours). An incoming call's popup has
+**Accept** and **Decline** and stays until the call stops ringing. A message's
+popup leaves after about six seconds and waits in the notification center. Turn
+off **Use ZapFast's popups** in **Settings > Notifications** for Windows' own
+popups, which have the same buttons. ZapFast follows your Windows settings: with
+its notifications off nothing shows, and with Do Not Disturb on Windows decides.
+**Stay quiet in full screen**, on by default, sends messages and calls straight
+to the notification center, without a popup or sound, while a video, game or
+presentation fills the screen. On Linux and macOS the desktop draws the
+notification, with **Mark as read** and **Mute**, or **Accept** and
+**Decline**, where it shows buttons, and its own settings decide about full
+screen.
 Reading a chat removes its tracked notifications, including Windows toasts.
 New message notifications wait briefly (about one second) for read sync from
 your phone or another linked device so a chat you are already reading elsewhere

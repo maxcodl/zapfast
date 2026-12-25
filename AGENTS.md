@@ -683,7 +683,13 @@ protocol. These notes are for coding agents and new contributors.
   answered once the slot is claimed. `src/notify.rs` sends desktop notifications
   for `Event::Incoming` (live messages from others, not history) when the
   reader is away from that chat; a click carries the chat and the message
-  id, so the reader lands on the announced message. macOS has no title bar:
+  id, so the reader lands on the announced message. On Windows `src/popup.rs`
+  draws them (Direct2D, one window and thread per popup) in the theme's colours,
+  only where `popup::delivery` says Windows would show a toast; otherwise, or
+  with `own_popups` off, the same buttons go in a toast of Windows' own, and
+  over a full screen it is only listed. A button is a `notify::Answer`,
+  applied by `App::handle_notification_opens` to the click's own account; a call
+  button names the generation it rang for. macOS has no title bar:
   the content runs to the top. `src/macos.rs` keeps native application menus alive across window
   recreation; `fastframe_titlebar::align_traffic_lights` centres the traffic
   lights on the chat header. Linking retains

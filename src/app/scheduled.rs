@@ -161,6 +161,7 @@ impl App {
             std::sync::Arc::clone(&self.notification_opens),
             move || waker.wake(),
             false,
+            crate::notify::Extras::default(),
         );
     }
 

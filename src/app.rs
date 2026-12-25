@@ -3050,7 +3050,47 @@ impl App {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner()),
         );
-        for crate::notify::Click { target, activation } in opened {
+        for crate::notify::Click {
+            target,
+            activation,
+            answer,
+        } in opened
+        {
+            match answer {
+                Some(crate::notify::Answer::Reply(text)) => {
+                    self.reply_from_notification(target, text);
+                    continue;
+                }
+                Some(crate::notify::Answer::Read) => {
+                    self.deferred_account_actions
+                        .push((target.account, Action::MarkRead(target.chat)));
+                    continue;
+                }
+                Some(crate::notify::Answer::Mute) => {
+                    self.mute_from_notification(&target);
+                    continue;
+                }
+                Some(crate::notify::Answer::Call(_)) | None => {}
+            }
+            // A button speaks for the call it rang for, and only while that
+            // one still rings here.
+            if let Some(crate::notify::Answer::Call(answer)) = answer
+                && !self.app_lock.is_locked()
+            {
+                let rings = self.call.as_ref().is_some_and(|call| {
+                    call.generation == answer.generation
+                        && call.phase == crate::calls::CallPhase::Incoming
+                });
+                if rings && !answer.accept {
+                    self.actions.push(Action::DeclineCall);
+                }
+                if !answer.accept {
+                    continue;
+                }
+                if rings {
+                    self.actions.push(Action::AnswerCall);
+                }
+            }
             if activation.is_some() {
                 self.window_activation.set(activation);
             }
@@ -3073,6 +3113,104 @@ impl App {
             }
             self.actions.push(Action::ShowWindow);
         }
+    }
+
+    /// Mutes a chat for eight hours, the shortest its menu offers, in the
+    /// account its notification was for.
+    fn mute_from_notification(&mut self, target: &crate::notify::NotificationTarget) {
+        if self.app_lock.is_locked() {
+            return;
+        }
+        let until = Some(crate::util::now() + 8 * 3600);
+        let Some(account) = self
+            .accounts
+            .iter_mut()
+            .find(|account| account.id == target.account)
+        else {
+            return;
+        };
+        if let Some(chat) = account.chats.iter_mut().find(|chat| chat.id == target.chat) {
+            chat.muted_until = until;
+        }
+        account
+            .backend
+            .send(Command::SetMuted(target.chat.clone(), until));
+    }
+
+    /// Hands a downloaded picture to its message's notification, waiting or
+    /// already on the screen.
+    fn picture_for_notification(&mut self, chat: &str, id: &str, path: &std::path::Path) {
+        let account = self.account().id.clone();
+        for pending in &mut self.pending_notifications {
+            if pending.account == account
+                && pending.chat == chat
+                && pending.message.id == id
+                && let Some(media) = pending.message.content.media_at_mut(None)
+            {
+                media.path = Some(path.to_owned());
+            }
+        }
+        self.notifications.picture_came(&account, chat, id, path);
+    }
+
+    /// Sends what was written in a message's popup, from the account it was
+    /// for and without opening anything. Locked meanwhile, or in a chat that
+    /// no longer takes messages, it is not sent: the chat opens instead, with
+    /// the text waiting in its message field.
+    fn reply_from_notification(&mut self, target: crate::notify::NotificationTarget, text: String) {
+        let locked = self.app_lock.is_locked();
+        let account = self
+            .accounts
+            .iter()
+            .find(|account| account.id == target.account);
+        let sends = account.is_some_and(|account| {
+            account
+                .chats
+                .iter()
+                .any(|chat| chat.id == target.chat && chat.can_send())
+        });
+        if let Some(account) = account
+            && sends
+            && !locked
+        {
+            account.backend.send(Command::SendText {
+                chat: target.chat,
+                text,
+                quoting: None,
+                mentions: Vec::new(),
+                preview: None,
+            });
+            return;
+        }
+        log::warn!("a reply from a notification was not sent (locked: {locked})");
+        let on_screen =
+            self.account().id == target.account && self.open_chat.as_ref() == Some(&target.chat);
+        if on_screen {
+            append_line(&mut self.composer, &text);
+        } else if let Some(account) = self
+            .accounts
+            .iter_mut()
+            .find(|account| account.id == target.account)
+        {
+            let draft = account.drafts.entry(target.chat.clone()).or_default();
+            append_line(draft, &text);
+            account
+                .settled_drafts
+                .borrow_mut()
+                .insert(target.chat.clone());
+            account.backend.send(Command::SaveDraft {
+                chat: target.chat.clone(),
+                text: draft.clone(),
+            });
+        }
+        if locked {
+            self.app_lock
+                .defer(crate::app_lock::Deferred::Message(target));
+        } else {
+            self.switch_account(&target.account);
+            self.actions.push(Action::OpenChat(target.chat));
+        }
+        self.actions.push(Action::ShowWindow);
     }
 
     /// The activation token for the window about to be made, once: the
@@ -3337,6 +3475,22 @@ impl App {
             return;
         }
         let (name, is_group) = (self.chat_title(chat), chat.is_group());
+        let media = match &message.content {
+            Content::Image { media, .. } | Content::Sticker { media, .. } => Some(media),
+            _ => None,
+        };
+        let extras = crate::notify::Extras {
+            offers: if chat.can_send() {
+                crate::notify::Offers::Reply
+            } else {
+                crate::notify::Offers::Mark
+            },
+            // Incoming pictures are already downloading where they may.
+            picture_due: self.auto_download_in(chat_id) && media.is_some_and(waits_to_download),
+            preview: std::sync::Arc::new(std::sync::Mutex::new(
+                media.and_then(|media| media.path.clone()),
+            )),
+        };
         let chat_sound = chat.notification_sound.clone();
         let sender = self.display_name_or(&message.sender, message.sender_name.as_deref());
         // With several numbers linked, say which one was written to.
@@ -3375,6 +3529,7 @@ impl App {
             std::sync::Arc::clone(&self.notification_opens),
             move || waker.wake(),
             waits,
+            extras,
         );
     }
 
@@ -3412,6 +3567,7 @@ impl App {
             std::sync::Arc::clone(&self.notification_opens),
             move || waker.wake(),
             waits,
+            crate::notify::Extras::default(),
         );
     }
 
@@ -6015,7 +6171,12 @@ impl App {
                 chat,
                 message,
                 result,
-            } => self.handle_media(&chat, &message, card, result),
+            } => {
+                if let (None, Ok(path)) = (card, &result) {
+                    self.picture_for_notification(&chat, &message, path);
+                }
+                self.handle_media(&chat, &message, card, result);
+            }
             Event::HdCopies { chat, sizes } => {
                 self.hd_copies.entry(chat).or_default().extend(sizes);
             }
@@ -13625,6 +13786,7 @@ impl App {
             self.window_focused = false;
         }
         self.tick_app_lock(ctx);
+        self.notifications.set_style(&self.palette, &self.settings);
         // Nobody sees a viewfinder without a window, and its photo is for
         // the chat it was opened in: leaving either, however, ends the camera.
         if self.window_hidden || self.camera_target() != self.camera_chat {
@@ -15432,6 +15594,8 @@ impl App {
     }
 
     pub fn shutdown(&mut self) {
+        // A log that stops without this was killed or crashed.
+        log::info!("quitting");
         self.call_tones.set(None);
         self.save_state();
         self.flush_open_draft();
@@ -16066,6 +16230,14 @@ fn notification_sound(
         None if is_group && !settings.group_sounds => NotificationSound::None,
         None => settings.message_sound.clone(),
     }
+}
+
+/// Adds `line` under what `text` already holds.
+fn append_line(text: &mut String, line: &str) {
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text.push_str(line);
 }
 
 /// What may still happen while the app lock is on: the lock screen's own
@@ -20021,6 +20193,140 @@ mod tests {
         );
     }
 
+    /// A message's popup answered with `text`, in the second account's chat.
+    fn popup_reply(app: &mut App, chat: &str, text: &str) {
+        let mut click = crate::notify::Click::from(crate::notify::NotificationTarget {
+            account: AccountId::parse("2").unwrap(),
+            chat: chat.into(),
+            message: Some("m1".into()),
+        });
+        click.answer = Some(crate::notify::Answer::Reply(text.into()));
+        app.notification_opens.lock().unwrap().push(click);
+        app.handle_notification_opens();
+    }
+
+    #[test]
+    fn a_reply_from_a_popup_goes_out_from_its_own_account_and_opens_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = two_accounts(directory.path());
+        let chat = "15550003333@s.whatsapp.net";
+        app.accounts[1]
+            .chats
+            .push(Chat::new(chat.into(), "Ada".into()));
+        popup_reply(&mut app, chat, "On my way");
+        let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!(sent.iter().any(|command| matches!(command,
+            Command::SendText { chat: to, text, .. } if to == chat && text == "On my way")));
+        assert_eq!(app.account().id, AccountId::first(), "nothing is switched");
+        assert!(app.actions.is_empty(), "no window comes up");
+    }
+
+    /// Mark as read and Mute act on the account the message came to, which
+    /// is not the one on screen.
+    #[test]
+    fn a_popups_buttons_mark_and_mute_in_their_own_account() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = two_accounts(directory.path());
+        let chat = "15550003333@s.whatsapp.net";
+        for account in &mut app.accounts {
+            let mut known = Chat::new(chat.into(), "Ada".into());
+            known.unread = 2;
+            account.chats.push(known);
+        }
+        for answer in [crate::notify::Answer::Read, crate::notify::Answer::Mute] {
+            let mut click = crate::notify::Click::from(crate::notify::NotificationTarget {
+                account: AccountId::parse("2").unwrap(),
+                chat: chat.into(),
+                message: Some("m1".into()),
+            });
+            click.answer = Some(answer);
+            app.notification_opens.lock().unwrap().push(click);
+        }
+        app.handle_notification_opens();
+        app.apply_actions(&egui::Context::default());
+        let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!(
+            sent.iter()
+                .any(|command| matches!(command, Command::MarkRead { chat: to, .. } if to == chat))
+        );
+        assert!(sent.iter().any(
+            |command| matches!(command, Command::SetMuted(to, Some(until)) if to == chat && *until > crate::util::now())
+        ));
+        let state = |index: usize| {
+            let chat = &app.accounts[index].chats[0];
+            (chat.unread, chat.muted_until.is_some())
+        };
+        assert_eq!(state(1), (0, true));
+        assert_eq!(state(0), (2, false), "the other account is left alone");
+        assert_eq!(app.account().id, AccountId::first(), "nothing is switched");
+    }
+
+    /// A sticker's file often comes while its notification still waits for
+    /// the phone to say it was read; hidden content shows no picture.
+    #[test]
+    fn a_notification_shows_the_picture_that_came_unless_content_is_hidden() {
+        let directory = tempfile::tempdir().unwrap();
+        for shows in [true, false] {
+            let mut app = App::headless(AppDirs::under(directory.path()), Settings::default()).0;
+            app.settings.notification_content = shows;
+            let chat = "15550003333@s.whatsapp.net";
+            let mut known = Chat::new(chat.into(), "Ada".into());
+            known.unread = 1;
+            app.chats.push(known);
+            let mut message = message(chat, "m1", crate::util::now());
+            message.content = Content::Sticker {
+                media: Media {
+                    mime: "image/webp".into(),
+                    size: 0,
+                    width: None,
+                    height: None,
+                    album: None,
+                    path: None,
+                    state: MediaState::Idle,
+                },
+                animated: false,
+                audio: None,
+            };
+            let now = Instant::now();
+            app.window_focused = false;
+            app.queue_notification(chat, &message, now);
+            app.picture_for_notification(chat, "m1", std::path::Path::new("sticker.webp"));
+            app.flush_pending_notifications(now + READ_SYNC_GRACE);
+            let shown = &app.notifications.shown[0];
+            assert_eq!(
+                shown.preview,
+                shows.then(|| std::path::PathBuf::from("sticker.webp"))
+            );
+            let offers = if shows {
+                crate::notify::Offers::Reply
+            } else {
+                crate::notify::Offers::Nothing
+            };
+            assert_eq!(shown.offers, offers);
+        }
+    }
+
+    #[test]
+    fn a_reply_that_cannot_go_out_is_kept_as_a_draft() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = two_accounts(directory.path());
+        let chat = "15550003333@s.whatsapp.net";
+        app.accounts[1]
+            .chats
+            .push(Chat::new(chat.into(), "Ada".into()));
+        app.accounts[1].drafts.insert(chat.into(), "Before".into());
+        app.app_lock = crate::app_lock::AppLock::new(true);
+        popup_reply(&mut app, chat, "On my way");
+        let sent: Vec<_> = std::iter::from_fn(|| commands.try_recv().ok()).collect();
+        assert!(
+            !sent
+                .iter()
+                .any(|command| matches!(command, Command::SendText { .. })),
+            "nothing is sent behind the lock"
+        );
+        assert_eq!(app.accounts[1].drafts[chat], "Before\nOn my way");
+    }
+
     #[test]
     fn a_notification_behind_the_lock_keeps_its_account() {
         let directory = tempfile::tempdir().unwrap();
@@ -23841,6 +24147,7 @@ mod tests {
                         message: Some("m1".into()),
                     },
                     activation: Some(crate::notify::ActivationToken::new(token.into())),
+                    answer: None,
                 });
             app.handle_notification_opens();
             app.apply_actions(&ctx);

@@ -57,6 +57,86 @@ impl std::fmt::Debug for ActivationToken {
 pub struct Click {
     pub target: NotificationTarget,
     pub activation: Option<ActivationToken>,
+    /// What was done on the notification itself, beyond opening it.
+    pub answer: Option<Answer>,
+}
+
+/// What a person did on a notification without opening ZapFast.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Call(CallAnswer),
+    /// A message written in the popup, for the chat it announced.
+    Reply(String),
+    /// Mark the chat as read.
+    Read,
+    /// Mute the chat for a while.
+    Mute,
+}
+
+/// A message's own picture, handed to its popup once the file has come.
+pub type Preview = Arc<Mutex<Option<PathBuf>>>;
+
+/// What a message's notification offers without opening ZapFast.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Offers {
+    #[default]
+    Nothing,
+    /// Mark as read and Mute.
+    Mark,
+    /// Those, and Reply where ZapFast draws the popup.
+    Reply,
+}
+
+/// What a message's notification has beyond its text.
+#[derive(Clone, Default)]
+pub struct Extras {
+    pub offers: Offers,
+    pub preview: Preview,
+    /// Whether the message has a picture still to come.
+    pub picture_due: bool,
+}
+
+impl Offers {
+    #[cfg(windows)]
+    fn buttons(self, locale: crate::i18n::Locale) -> crate::popup::Buttons {
+        let text = |text| crate::i18n::gettext(locale, text).into_owned();
+        if self == Self::Nothing {
+            return crate::popup::Buttons::None;
+        }
+        crate::popup::Buttons::Message {
+            reply: (self == Self::Reply).then(|| (text("Reply"), text("Send"))),
+            read: text("Mark as read"),
+            mute: text("Mute"),
+        }
+    }
+}
+
+/// What a press on a message's notification asked for: `None` opens it.
+fn message_answer(button: &str, typed: String) -> Option<Answer> {
+    match button {
+        "read" => Some(Answer::Read),
+        "mute" => Some(Answer::Mute),
+        "reply" if !typed.is_empty() => Some(Answer::Reply(typed)),
+        _ => None,
+    }
+}
+
+/// Accept or Decline on a ringing call's notification, naming the call it
+/// rang for, so a late press never answers a newer one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallAnswer {
+    pub generation: u64,
+    pub accept: bool,
+}
+
+/// What a ringing call's notification says.
+pub struct Ringing {
+    pub locale: crate::i18n::Locale,
+    pub title: String,
+    pub body: String,
+    pub picture: Option<PathBuf>,
+    /// The call Accept and Decline answer; behind the app lock there are none.
+    pub answers: Option<u64>,
 }
 
 impl Click {
@@ -66,6 +146,7 @@ impl Click {
             activation: activation_token
                 .filter(|token| !token.is_empty())
                 .map(ActivationToken),
+            answer: None,
         }
     }
 }
@@ -180,6 +261,12 @@ pub struct Notifications {
     /// When each chat last showed a notification. Shared so a failed
     /// delivery, which happens on the notification's own thread, can undo it.
     throttle: Throttle,
+    /// The theme's colours, for the popups ZapFast draws itself.
+    look: Option<crate::popup::Look>,
+    /// Whether nothing shows over a full-screen program (Windows).
+    quiet_in_full_screen: bool,
+    /// Popups whose message's picture may still be downloading.
+    previews: Vec<(NotificationTarget, std::sync::Weak<Mutex<Option<PathBuf>>>)>,
     /// What unit tests would have shown, recorded instead of shown on the
     /// desktop. Always empty outside tests.
     pub shown: Vec<Shown>,
@@ -192,6 +279,11 @@ pub struct Shown {
     pub body: String,
     pub picture: Option<PathBuf>,
     pub sound: NotificationSound,
+    /// The call its Accept and Decline answer, if it has them.
+    pub answers: Option<u64>,
+    pub offers: Offers,
+    /// The message's own picture, if its file had come.
+    pub preview: Option<PathBuf>,
 }
 
 impl Notifications {
@@ -352,6 +444,79 @@ impl Notifications {
         self.pending.clear();
     }
 
+    /// Popups shown from now on follow these settings, in the theme's colours
+    /// unless Windows' own are preferred.
+    pub fn set_style(
+        &mut self,
+        palette: &crate::theme::Palette,
+        settings: &crate::settings::Settings,
+    ) {
+        self.look = settings.own_popups.then(|| crate::popup::Look::of(palette));
+        self.quiet_in_full_screen = settings.quiet_in_full_screen;
+    }
+
+    /// Hands a message's downloaded picture to its popup, if one still shows.
+    pub fn picture_came(
+        &mut self,
+        account: &crate::model::AccountId,
+        chat: &str,
+        message: &str,
+        path: &std::path::Path,
+    ) {
+        self.previews.retain(|(target, preview)| {
+            let Some(preview) = preview.upgrade() else {
+                return false;
+            };
+            let its = target.account == *account
+                && target.chat == chat
+                && target.message.as_deref() == Some(message);
+            if its {
+                *preview.lock().unwrap_or_else(|p| p.into_inner()) = Some(path.to_owned());
+            }
+            !its
+        });
+    }
+
+    /// Shows a ringing call until it stops ringing (`clear_call`) or is
+    /// answered, with Accept and Decline. It makes no sound: the ringtone is
+    /// ZapFast's own.
+    pub fn show_call(
+        &mut self,
+        ringing: Ringing,
+        target: NotificationTarget,
+        opened: Arc<Mutex<Vec<Click>>>,
+        wake: impl Fn() + Send + 'static,
+    ) {
+        let cancelled = self.register(&target.account, &call_key(&target.chat));
+        if cfg!(test) {
+            self.shown.push(Shown {
+                title: ringing.title,
+                body: ringing.body,
+                picture: ringing.picture,
+                sound: NotificationSound::None,
+                answers: ringing.answers,
+                offers: Offers::Nothing,
+                preview: None,
+            });
+            return;
+        }
+        let popup = self.popup(Extras::default());
+        let spawned = std::thread::Builder::new()
+            .name("call-notification".into())
+            .spawn(move || ring(&ringing, &popup, target, &opened, wake, cancelled));
+        if let Err(error) = spawned {
+            log::warn!("no thread for a call's notification: {error}");
+        }
+    }
+
+    fn popup(&self, extras: Extras) -> Popup {
+        Popup {
+            look: self.look,
+            quiet_in_full_screen: self.quiet_in_full_screen,
+            extras,
+        }
+    }
+
     /// Shows a notification; platform delivery runs outside the interface thread.
     #[expect(clippy::too_many_arguments)]
     pub fn show(
@@ -365,6 +530,7 @@ impl Notifications {
         opened: Arc<Mutex<Vec<Click>>>,
         wake: impl Fn() + Send + 'static,
         waits: bool,
+        extras: Extras,
     ) {
         let key = match target.message {
             Some(_) => target.chat.clone(),
@@ -383,9 +549,21 @@ impl Notifications {
                 body,
                 picture,
                 sound,
+                answers: None,
+                offers: extras.offers,
+                preview: extras
+                    .preview
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone(),
             });
             return;
         }
+        self.previews
+            .retain(|(_, preview)| preview.strong_count() > 0);
+        self.previews
+            .push((target.clone(), Arc::downgrade(&extras.preview)));
+        let popup = self.popup(extras);
         let undo = Arc::new(Mutex::new(Some(failed)));
         let undo_spawn = Arc::clone(&undo);
         let spawned = std::thread::Builder::new()
@@ -397,7 +575,9 @@ impl Notifications {
                         undo();
                     }
                 };
-                if !played_by_notification(&sound) {
+                if !played_by_notification(&sound)
+                    && crate::popup::may_sound(popup.quiet_in_full_screen)
+                {
                     play_sound(sound.clone());
                 }
                 deliver(
@@ -406,6 +586,7 @@ impl Notifications {
                     &body,
                     picture.as_deref(),
                     &sound,
+                    &popup,
                     target,
                     opened,
                     wake,
@@ -550,12 +731,294 @@ const MACOS_BUNDLE_ID: &str = "me.paolino.fastsapp";
 /// mismatch leaves the app out of Notification Center: no banners, no sound,
 /// and no Dock badge. Elsewhere it is the app id the desktop entry and the
 /// Windows shortcuts use.
-fn notification_app_id() -> &'static str {
+pub(crate) fn app_id() -> &'static str {
     if cfg!(target_os = "macos") {
         MACOS_BUNDLE_ID
     } else {
         "me.paolino.zapfast"
     }
+}
+
+/// ZapFast's mark as it reads at a notification's size: flat, without the app
+/// icon's plate, whose own margins left the bubble a speck in Windows' tile.
+pub(crate) fn mark() -> image::DynamicImage {
+    use resvg::{tiny_skia, usvg};
+    const SIDE: u32 = 256;
+    let svg = include_str!("../packaging/icons/zapfast-small.svg");
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).expect("the mark is an SVG");
+    let mut pixels = tiny_skia::Pixmap::new(SIDE, SIDE).expect("a side above zero");
+    let scale = SIDE as f32 / tree.size().width();
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixels.as_mut(),
+    );
+    image::RgbaImage::from_fn(SIDE, SIDE, |x, y| {
+        let pixel = pixels.pixel(x, y).expect("inside").demultiply();
+        image::Rgba([pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()])
+    })
+    .into()
+}
+
+/// The mark as the PNG the desktop is handed.
+fn mark_png() -> Vec<u8> {
+    let mut png = std::io::Cursor::new(Vec::new());
+    mark()
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("writing to memory");
+    png.into_inner()
+}
+
+/// The desktop's notification service, registered under ZapFast's identity.
+fn client()
+-> Result<&'static fastframe_notifications::Client, &'static fastframe_notifications::Error> {
+    use fastframe_notifications::{App, Client, Error};
+    static CLIENT: std::sync::OnceLock<Result<Client, Error>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            Client::new(
+                App::new(app_id(), "ZapFast")
+                    .desktop_entry("zapfast")
+                    .icon("zapfast")
+                    // The mark's own green behind it on Windows toasts: one
+                    // plain tile, saturated enough that Windows 11's dark
+                    // theme leaves it as drawn.
+                    .logo(&mark_png(), [0x00, 0xa8, 0x84]),
+            )
+        })
+        .as_ref()
+}
+
+/// How long Windows' own popup waits for a message's picture to download.
+#[cfg(windows)]
+const PICTURE_WAIT: Duration = Duration::from_secs(2);
+
+/// How ZapFast's own popup looks, where it may show, and what it holds.
+#[cfg_attr(not(windows), allow(dead_code, reason = "Windows' popups only"))]
+struct Popup {
+    look: Option<crate::popup::Look>,
+    quiet_in_full_screen: bool,
+    extras: Extras,
+}
+
+/// Whether a notification still waiting was told to go.
+#[cfg(windows)]
+fn told_to_close(cancelled: &mut tokio::sync::oneshot::Receiver<Stop>) -> bool {
+    use tokio::sync::oneshot::error::TryRecvError;
+    matches!(
+        cancelled.try_recv(),
+        Ok(Stop::Close) | Err(TryRecvError::Closed)
+    )
+}
+
+/// Shows a ringing call until it stops ringing or is answered: in ZapFast's
+/// own popup, or by Windows where the person's settings leave it to Windows.
+#[cfg(windows)]
+fn ring(
+    ringing: &Ringing,
+    popup: &Popup,
+    target: NotificationTarget,
+    opened: &Mutex<Vec<Click>>,
+    wake: impl Fn(),
+    mut cancelled: tokio::sync::oneshot::Receiver<Stop>,
+) {
+    use crate::popup::{self, Buttons, Card, Delivery, Outcome, ToastEvent};
+    // Registers the identity the settings are asked for.
+    if let Err(error) = client().and_then(|client| {
+        client.request_permission_blocking().map_err(|error| {
+            log::warn!("no permission to show a call: {error}");
+            &fastframe_notifications::Error::PermissionDenied
+        })
+    }) {
+        log::warn!("a call is not shown: {error}");
+        return;
+    }
+    let accept = crate::i18n::gettext(ringing.locale, "Accept").into_owned();
+    let decline = crate::i18n::gettext(ringing.locale, "Decline").into_owned();
+    let mut outcome = None;
+    let delivery = popup::delivery(popup.quiet_in_full_screen);
+    log::info!("[CALL] notification delivery={delivery:?}");
+    if delivery == Delivery::Off {
+        return;
+    }
+    if let (Delivery::Themed, Some(look)) = (delivery, popup.look) {
+        let card = Card {
+            preview: Preview::default(),
+            look,
+            title: ringing.title.clone(),
+            body: ringing.body.clone(),
+            picture: ringing.picture.clone(),
+            initials: ringing.answers.is_some(),
+            buttons: if ringing.answers.is_some() {
+                Buttons::Call(accept.clone(), decline.clone())
+            } else {
+                Buttons::None
+            },
+            stays: true,
+        };
+        match popup::show(card, || told_to_close(&mut cancelled)) {
+            Ok(shown) => outcome = shown,
+            Err(error) => log::warn!("a call's popup failed, Windows shows it instead: {error}"),
+        }
+    }
+    if outcome.is_none() {
+        let text = popup::ToastText {
+            title: &ringing.title,
+            body: &ringing.body,
+            picture: ringing.picture.as_deref(),
+            preview: None,
+            buttons: &if ringing.answers.is_some() {
+                Buttons::Call(accept, decline)
+            } else {
+                Buttons::None
+            },
+            audible: false,
+        };
+        let mut toast = match popup::toast(&text, delivery == Delivery::Listed) {
+            Ok(toast) => toast,
+            Err(error) => {
+                log::warn!("a call is not shown: {error}");
+                return;
+            }
+        };
+        outcome = Some(loop {
+            match toast.events.try_recv() {
+                Ok(ToastEvent::Clicked { button, .. }) => {
+                    break match button.as_str() {
+                        "accept" => Outcome::Accepted,
+                        "decline" => Outcome::Declined,
+                        _ => Outcome::Opened,
+                    };
+                }
+                Ok(ToastEvent::Dismissed) => break Outcome::Closed,
+                Ok(ToastEvent::Failed) => {
+                    log::warn!("Windows did not show a call");
+                    break Outcome::Closed;
+                }
+                Err(_) => {}
+            }
+            if told_to_close(&mut cancelled) {
+                toast.hide();
+                break Outcome::Withdrawn;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        });
+    }
+    let accept = match outcome {
+        Some(Outcome::Accepted) => Some(true),
+        Some(Outcome::Declined) => Some(false),
+        Some(Outcome::Opened) => None,
+        _ => return,
+    };
+    push_call_click(target, None, ringing.answers, accept, opened);
+    wake();
+}
+
+/// Shows a ringing call through the desktop, which decides how long it stays.
+#[cfg(not(windows))]
+fn ring(
+    ringing: &Ringing,
+    _popup: &Popup,
+    target: NotificationTarget,
+    opened: &Mutex<Vec<Click>>,
+    wake: impl Fn(),
+    mut cancelled: tokio::sync::oneshot::Receiver<Stop>,
+) {
+    use fastframe_notifications::{Event, Notification, Sound};
+    if before_showing(&mut cancelled).is_none() {
+        return;
+    }
+    let text = |text| crate::i18n::gettext(ringing.locale, text).into_owned();
+    let mut notification = Notification::new(&ringing.title)
+        .body(&ringing.body)
+        .category("call.incoming")
+        .sound(Sound::Silent)
+        .persistent(true)
+        .action("default", text("Open"));
+    if ringing.answers.is_some() {
+        notification = notification
+            .action("accept", text("Accept"))
+            .action("decline", text("Decline"));
+    }
+    if let Some(picture) = &ringing.picture {
+        notification = notification.image(picture);
+    }
+    let client = match client() {
+        Ok(client) => client,
+        Err(error) => {
+            log::warn!("a call is not shown: {error}");
+            return;
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            log::warn!("a call is not shown: {error}");
+            return;
+        }
+    };
+    runtime.block_on(async {
+        if let Err(error) = client.request_permission().await {
+            log::warn!("no permission to show a call: {error}");
+            return;
+        }
+        let (events, mut responses) = tokio::sync::mpsc::unbounded_channel();
+        let shown = client.show_with(notification, move |event| {
+            let _ = events.send(event);
+        });
+        let handle = match shown {
+            Ok(handle) => handle,
+            Err(error) => {
+                log::warn!("a call is not shown: {error}");
+                return;
+            }
+        };
+        loop {
+            tokio::select! {
+                biased;
+                _ = &mut cancelled => {
+                    handle.close();
+                    return;
+                }
+                response = responses.recv() => {
+                    let (accept, token) = match response {
+                        Some(Event::Shown) => continue,
+                        Some(Event::Activated { activation_token }) => (None, activation_token),
+                        Some(Event::Action { id, activation_token }) => {
+                            (Some(id == "accept"), activation_token)
+                        }
+                        Some(Event::Failed(error)) => {
+                            log::warn!("a call is not shown: {error}");
+                            return;
+                        }
+                        _ => return,
+                    };
+                    push_call_click(target, token, ringing.answers, accept, opened);
+                    wake();
+                    return;
+                }
+            }
+        }
+    });
+}
+
+/// Queues what was done on a call's notification: `accept` for its buttons,
+/// `None` for the notification itself.
+fn push_call_click(
+    target: NotificationTarget,
+    activation_token: Option<String>,
+    answers: Option<u64>,
+    accept: Option<bool>,
+    opened: &Mutex<Vec<Click>>,
+) {
+    let mut click = Click::new(target, activation_token);
+    click.answer = answers
+        .zip(accept)
+        .map(|(generation, accept)| Answer::Call(CallAnswer { generation, accept }));
+    opened.lock().unwrap_or_else(|p| p.into_inner()).push(click);
 }
 
 /// Fastframe owns the platform adapters and one bounded native worker. This
@@ -567,33 +1030,21 @@ fn deliver(
     body: &str,
     picture: Option<&std::path::Path>,
     sound: &NotificationSound,
+    popup: &Popup,
     target: NotificationTarget,
     opened: Arc<Mutex<Vec<Click>>>,
     wake: impl Fn() + Send + 'static,
     mut cancelled: tokio::sync::oneshot::Receiver<Stop>,
     failed: impl FnOnce(),
 ) {
-    use fastframe_notifications::{App, Client, Event, Notification};
-    static CLIENT: std::sync::OnceLock<Result<Client, fastframe_notifications::Error>> =
-        std::sync::OnceLock::new();
+    use fastframe_notifications::{Event, Notification};
     let Some(may_wait) = before_showing(&mut cancelled) else {
         return;
     };
-    let client = match CLIENT.get_or_init(|| {
-        Client::new(
-            App::new(notification_app_id(), "ZapFast")
-                .desktop_entry("zapfast")
-                .icon("zapfast")
-                // ZapFast's green, the theme's accent, behind the logo on
-                // Windows toasts, so Windows 11's dark theme leaves it as drawn.
-                .logo(
-                    include_bytes!("../packaging/macos/icon-1024.png"),
-                    [0x00, 0xa8, 0x84],
-                ),
-        )
-    }) {
+    let client = match client() {
         Ok(client) => client,
-        Err(_) => {
+        Err(error) => {
+            log::warn!("notifications are unavailable: {error}");
             failed();
             return;
         }
@@ -612,7 +1063,7 @@ fn deliver(
         // Retain the existing permission request on first notification. The
         // framework rechecks OS settings without caching a permission denial.
         if let Err(error) = client.request_permission().await {
-            log::debug!("native notification permission unavailable: {error}");
+            log::warn!("native notification permission unavailable: {error}");
             failed();
             return;
         }
@@ -621,12 +1072,32 @@ fn deliver(
             let Some(wait) = before_showing(&mut cancelled) else { return; };
             wait
         } else { false };
+        #[cfg(windows)]
+        {
+            use crate::popup::Delivery;
+            let delivery = match crate::popup::delivery(popup.quiet_in_full_screen) {
+                Delivery::Themed if popup.look.is_none() => Delivery::Native,
+                delivery => delivery,
+            };
+            let message = (title, body, picture);
+            let system_sound = *sound == NotificationSound::System;
+            if delivery != Delivery::Off
+                && show_on_windows(locale, message, system_sound, delivery, popup, &target, &opened, &wake, &mut cancelled, may_wait).await
+            {
+                return;
+            }
+        }
         let mut notification = Notification::new(title).body(body).category("im.received").sound(native_sound(sound)).action("default", crate::i18n::gettext(locale, "Open").as_ref());
+        if popup.extras.offers != Offers::Nothing {
+            notification = notification
+                .action("read", crate::i18n::gettext(locale, "Mark as read").as_ref())
+                .action("mute", crate::i18n::gettext(locale, "Mute").as_ref());
+        }
         if let Some(picture) = picture { notification = notification.image(picture); }
         let (events, mut responses) = tokio::sync::mpsc::unbounded_channel();
         let handle = match client.show_with(notification, move |event| { let _ = events.send(event); }) {
             Ok(handle) => handle,
-            Err(error) => { log::debug!("native notification unavailable: {error}"); failed(); return; }
+            Err(error) => { log::warn!("native notification unavailable: {error}"); failed(); return; }
         };
         loop {
             tokio::select! {
@@ -643,12 +1114,146 @@ fn deliver(
                         wake();
                         return;
                     }
-                    Some(Event::Failed(error)) => { log::debug!("native notification unavailable: {error}"); failed(); return; }
+                    Some(Event::Action { id, activation_token }) => {
+                        let mut click = Click::new(target, activation_token);
+                        click.answer = message_answer(&id, String::new());
+                        opened.lock().unwrap_or_else(|p| p.into_inner()).push(click);
+                        wake();
+                        return;
+                    }
+                    Some(Event::Failed(error)) => { log::warn!("native notification unavailable: {error}"); failed(); return; }
                     _ => return,
                 }
             }
         }
     });
+}
+
+/// Announces a message in ZapFast's own popup, or in Windows', and leaves it
+/// in the notification centre, where it waits for a click. `false` when it
+/// could not: the shared notification service then tries.
+#[cfg(windows)]
+#[expect(clippy::too_many_arguments)]
+async fn show_on_windows(
+    locale: crate::i18n::Locale,
+    (title, body, picture): (&str, &str, Option<&std::path::Path>),
+    system_sound: bool,
+    delivery: crate::popup::Delivery,
+    popup: &Popup,
+    target: &NotificationTarget,
+    opened: &Mutex<Vec<Click>>,
+    wake: &impl Fn(),
+    cancelled: &mut tokio::sync::oneshot::Receiver<Stop>,
+    may_wait: bool,
+) -> bool {
+    use crate::popup::{self, Card, Delivery, Outcome, ToastEvent};
+    let extras = &popup.extras;
+    let come = || {
+        let preview = extras.preview.lock().unwrap_or_else(|p| p.into_inner());
+        preview.clone()
+    };
+    // A toast takes no picture once it is up, so it waits a moment for one;
+    // ZapFast's own popup makes room when it comes.
+    if delivery == Delivery::Native && extras.picture_due {
+        let until = Instant::now() + PICTURE_WAIT;
+        while come().is_none() && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    let preview = come().and_then(|path| popup::ToastPicture::new(&path));
+    let text = popup::ToastText {
+        title,
+        body,
+        picture,
+        preview: preview.as_ref().map(popup::ToastPicture::path),
+        buttons: &extras.offers.buttons(locale),
+        audible: system_sound && delivery == Delivery::Native,
+    };
+    let mut listed = match popup::toast(&text, delivery != Delivery::Native) {
+        Ok(toast) => toast,
+        Err(error) => {
+            log::warn!("a message was not listed: {error}");
+            return false;
+        }
+    };
+    let look = popup.look.filter(|_| delivery == Delivery::Themed);
+    let card = look.map(|look| Card {
+        preview: Arc::clone(&extras.preview),
+        look,
+        title: title.to_owned(),
+        body: body.to_owned(),
+        picture: picture.map(std::path::Path::to_owned),
+        initials: extras.offers != Offers::Nothing,
+        buttons: extras.offers.buttons(locale),
+        stays: false,
+    });
+    if card.is_some() && system_sound {
+        popup::play_system_sound();
+    }
+    // What was pressed in the notification centre while the popup is up.
+    let mut pressed = None;
+    let mut released = !may_wait;
+    let withdrawn = || {
+        if let Ok(ToastEvent::Clicked { button, typed }) = listed.events.try_recv() {
+            pressed = Some((button, typed));
+            return true;
+        }
+        if released {
+            return false;
+        }
+        match before_showing(cancelled) {
+            None => true,
+            Some(waits) => {
+                released = !waits;
+                false
+            }
+        }
+    };
+    let outcome = match card {
+        Some(card) => popup::show(card, withdrawn),
+        None => Ok(None),
+    };
+    let answer = match outcome {
+        _ if let Some((button, typed)) = pressed.take() => message_answer(&button, typed),
+        Err(error) => {
+            log::warn!("a message's popup failed, Windows shows it instead: {error}");
+            listed.hide();
+            return false;
+        }
+        Ok(Some(Outcome::Replied(text))) => Some(Answer::Reply(text)),
+        Ok(Some(Outcome::Read)) => Some(Answer::Read),
+        Ok(Some(Outcome::Muted)) => Some(Answer::Mute),
+        Ok(Some(Outcome::Opened)) => None,
+        // Left by itself, or no room for it: it waits in the centre.
+        Ok(Some(Outcome::Expired) | None) => {
+            if released {
+                return true;
+            }
+            tokio::select! {
+                biased;
+                stop = cancelled => {
+                    if stop != Ok(Stop::Release) {
+                        listed.hide();
+                    }
+                    return true;
+                }
+                event = listed.events.recv() => match event {
+                    Some(ToastEvent::Clicked { button, typed }) => message_answer(&button, typed),
+                    _ => return true,
+                }
+            }
+        }
+        Ok(Some(_)) => {
+            listed.hide();
+            return true;
+        }
+    };
+    listed.hide();
+    let mut click = Click::new(target.clone(), None);
+    click.answer = answer;
+    opened.lock().unwrap_or_else(|p| p.into_inner()).push(click);
+    wake();
+    true
 }
 
 #[cfg(test)]
@@ -667,7 +1272,19 @@ mod tests {
             .map(|(value, _)| value);
         assert_eq!(value, Some(super::MACOS_BUNDLE_ID));
         #[cfg(target_os = "macos")]
-        assert_eq!(super::notification_app_id(), super::MACOS_BUNDLE_ID);
+        assert_eq!(super::app_id(), super::MACOS_BUNDLE_ID);
+    }
+
+    /// Windows draws the mark on a tile of this green: any other colour at
+    /// its rim would show as a second shape.
+    #[test]
+    fn the_mark_melts_into_its_tile() {
+        let mark = super::mark().to_rgba8();
+        let (side, middle) = (mark.width(), mark.width() / 2);
+        assert_eq!(mark.get_pixel(0, 0)[3], 0, "round, with clear corners");
+        for (x, y) in [(middle, 8), (middle, side - 9), (8, middle)] {
+            assert_eq!(mark.get_pixel(x, y).0, [0x00, 0xa8, 0x84, 0xff]);
+        }
     }
 
     #[test]
@@ -973,6 +1590,7 @@ mod tests {
             Default::default(),
             || {},
             false,
+            super::Extras::default(),
         );
         std::thread::sleep(std::time::Duration::from_secs(2));
     }

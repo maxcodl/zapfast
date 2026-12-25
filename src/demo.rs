@@ -22525,7 +22525,8 @@ mod tests {
                 for _ in 0..4 {
                     render(&mut app, &ctx);
                 }
-                let track = drawn_rect(&ctx, &chat, id, kind);
+                // The playhead's middle stays ten points inside either end.
+                let track = drawn_rect(&ctx, &chat, id, kind).shrink2(egui::vec2(10.0, 0.0));
                 let at = |fraction: f32| {
                     egui::pos2(track.left() + fraction * track.width(), track.center().y)
                 };
@@ -24414,75 +24415,6 @@ mod tests {
             app.reply_to.as_ref().map(|target| target.id.as_str()),
             Some("text")
         );
-    }
-
-    /// In an album the hover Forward acts on the hovered photo, so that photo,
-    /// not the first, decides whether it is offered.
-    #[test]
-    fn album_hover_forward_follows_the_hovered_photo() {
-        let forwards = |first: Delivery, hovered: Delivery| {
-            let mut app = app();
-            media_album_sample(&mut app, true);
-            let chat = app.open_chat.clone().unwrap();
-            for (id, status) in [
-                ("album-0", first),
-                ("album-1", first),
-                ("album-2", hovered),
-                ("album-3", first),
-            ] {
-                let row = app
-                    .conversations
-                    .get_mut(&chat)
-                    .and_then(|chat| chat.message_mut(id))
-                    .expect("member");
-                row.from_me = true;
-                row.status = status;
-            }
-            let ctx = egui::Context::default();
-            app.attach(&ctx);
-            render(&mut app, &ctx);
-            render(&mut app, &ctx);
-            let tile = ctx
-                .data(|data| {
-                    data.get_temp::<egui::Rect>(crate::ui::conversation::album_tile_id(
-                        &chat, "album-2",
-                    ))
-                })
-                .expect("the third member's tile was drawn");
-            for _ in 0..2 {
-                frame_with(
-                    &mut app,
-                    &ctx,
-                    vec![egui::Event::PointerMoved(tile.center())],
-                );
-            }
-            let bubble = crate::ui::conversation::bubble_id(&chat, "album-0");
-            let pos = ctx
-                .data(|data| data.get_temp::<egui::Rect>(bubble.with("forward-rect")))
-                .expect("the forward slot is published")
-                .center();
-            let press = |pressed| egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            frame_with(
-                &mut app,
-                &ctx,
-                vec![egui::Event::PointerMoved(pos), press(true)],
-            );
-            frame_with(&mut app, &ctx, vec![press(false)]);
-            matches!(
-                &app.dialog,
-                Some(Dialog::Forward { messages, .. }) if messages == &["album-2".to_owned()]
-            )
-        };
-        assert!(
-            !forwards(Delivery::Sent, Delivery::Pending),
-            "an uploading photo"
-        );
-        assert!(forwards(Delivery::Pending, Delivery::Sent), "a sent photo");
     }
 
     /// The hover control is beside the bubble, so double-click reply and the

@@ -670,6 +670,13 @@ pub struct Settings {
     /// Notifications name the chat and sender and show the message. Off,
     /// every one says only "New message", as behind the app lock.
     pub notification_content: bool,
+    /// Windows: while a full-screen program has the screen, notifications
+    /// and incoming calls go to the notification centre without a popup or a
+    /// sound.
+    pub quiet_in_full_screen: bool,
+    /// Windows: ZapFast draws its notifications in the theme's colours. Off,
+    /// Windows shows its own.
+    pub own_popups: bool,
     /// Sound for new messages, in one-to-one chats and groups alike.
     pub message_sound: NotificationSound,
     /// Sound for group messages that mention us or reply to one of ours, as
@@ -915,6 +922,8 @@ impl Default for Settings {
             tray_icon: TrayIcon::Colour,
             notifications: true,
             notification_content: true,
+            quiet_in_full_screen: true,
+            own_popups: true,
             message_sound: NotificationSound::Receive,
             mention_sound: NotificationSound::Alert,
             group_sounds: true,
@@ -1422,8 +1431,8 @@ impl AccountRoster {
     }
 }
 
-/// Reads the picker's remembered tab, taking Emoji for a value this build does
-/// not know: a hand-edited or newer tab name must not cost the other settings.
+/// Reads the picker's remembered tab, taking the usual one for a value this
+/// build does not know: a hand-edited or newer tab name must not cost the other settings.
 fn picker_tab_or_emoji<'de, D>(deserializer: D) -> Result<crate::model::PickerTab, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1436,12 +1445,13 @@ where
 mod tests {
     use super::*;
 
-    /// An unknown remembered tab opens Emoji and keeps every other setting.
+    /// An unknown remembered tab opens the usual one and keeps every other
+    /// setting.
     #[test]
     fn an_unknown_picker_tab_keeps_the_other_settings() {
         let settings: Settings =
             serde_json::from_str(r#"{"picker_tab":"gif","enter_sends":false}"#).unwrap();
-        assert_eq!(settings.picker_tab, crate::model::PickerTab::Emoji);
+        assert_eq!(settings.picker_tab, crate::model::PickerTab::default());
         assert!(!settings.enter_sends);
         let settings: Settings = serde_json::from_str(r#"{"picker_tab":"stickers"}"#).unwrap();
         assert_eq!(settings.picker_tab, crate::model::PickerTab::Stickers);
@@ -1750,7 +1760,8 @@ mod tests {
         let older: AccountSettings = serde_json::from_str(r#"{"notifications":false}"#).unwrap();
         assert!(!older.notifications);
         assert!(older.theme.is_none());
-        assert!(!serde_json::to_string(&older).unwrap().contains("theme"));
+        // Chat themes are saved beside it, under names of their own.
+        assert!(serde_json::to_value(&older).unwrap().get("theme").is_none());
 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");

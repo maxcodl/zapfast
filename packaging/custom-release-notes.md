@@ -21,37 +21,35 @@ Windows may say it does not know this app, because it is not signed. Choose **Mo
 
 ## New
 
-- **A number on the Chats button.** It shows how many chats are unread, as Archived already did. Muted and archived chats are not counted.
+- **Popups in your theme's colours, on Windows.** A message's popup shows its text and its photo or sticker, with **Reply**, **Mark as read** and **Mute** (8 hours). You can reply without opening ZapFast.
+- **Answer calls from the popup.** Voice and video calls show **Accept** and **Decline** until the call stops ringing.
+- **Prefer Windows' own popups?** Turn off **Settings > Notifications > Use ZapFast's popups**. They have the same buttons.
+- **Quiet in full screen.** While a video, game or presentation fills the screen, messages and calls go to the notification center without a popup or sound. **Stay quiet in full screen**, in the same place, turns this off.
+- **Downloaded files are sorted.** Photos, videos, stickers, voice messages and documents each have a folder of their own. The first start moves the files you already have.
+- **A cleaner icon** on notifications.
 
 ## Fixed
 
-- **Ticks stay grey when your read receipts are off.** When someone opened a View once photo or played a voice message, everything you had sent before it turned blue. Messages that already turned blue are grey again, in chat search too.
-- **Older voice messages are no longer marked as listened to** when someone opens or plays a newer message.
-- **Sharp photos in replies.** A reply to a photo shows the real photo once it is on your PC, not the small blurry one.
+- **The page no longer jumps** while old messages load after opening ZapFast.
+- **The sticker picker remembers emoji tags** between starts, so searching by emoji finds everything at once.
 
-- **Typing boxes in pop-ups can be seen.** In some themes the boxes for polls, locations, dates, codes and names had the same colour as the window around them.
-- **Alignment.** The file name sits in the middle of a document card, the time on calls you made reaches the edge, and vote counts line up.
+## From the original ZapFast
 
-## From ZapFast 0.22.2
+About 150 changes by its authors that are not in one of their releases yet. The parts you are most likely to notice:
 
-The original's latest fixes, by its authors. The parts you are most likely to notice:
-
-- **Calls:** the other person's voice no longer crackles, a group call you started on your phone no longer rings here, and you can call someone you have not messaged yet.
-- **Speed:** search, New chat and forwarding stay quick with many contacts.
-- **Links:** YouTube links show a preview.
-- **Stickers:** one you send again moves to the top of Recent, and downloads wait when WhatsApp asks for a pause.
-- **Privacy:** forwarding a sticker with sound no longer sends along the message it replied to, and one message can no longer overwrite another's file.
-- **Windows:** links open in more browsers, and characters typed with Ctrl+Alt appear.
-
-The full list is in the [original's release notes](https://github.com/crmne/zapfast/releases/tag/v0.22.2).
+- **Languages:** Arabic, Hebrew, Czech and Ukrainian, with the whole window mirrored for right-to-left languages.
+- **Photos:** the viewer loads the next and previous photos ahead, and a see-through picture stays see-through when you send it.
+- **Reactions** show at once.
+- **Tray icon** in colour, white or black.
+- **Deleted stays deleted:** a message deleted for everyone no longer comes back when it is delivered again.
+- **Shift+Insert** pastes pictures and files too.
 
 ## Since 1.2
 
 - **Big cards for links,** with a button that opens the post. With **Settings > Chats > Show public posts** on, click the picture to play its video. Each site ZapFast asks sees which post you looked at and your internet address, never your chats. YouTube opens in your browser.
-- **The sticker picker opens without the long wait.** Emoji tags follow in the background, so searching by emoji can miss some for the first minute.
-
+- **The sticker picker opens without the long wait.**
 ## Good to know
 
 - **Linux is new.** It is built and tested automatically, but nobody has tried calls, the microphone, the tray icon or notifications on a real Linux desktop yet.
-- For 64-bit Windows 10 and 11, and 64-bit Linux. This is an unofficial version of [ZapFast](https://github.com/crmne/zapfast), based on its 0.22.2, and is not made or supported by its authors or by WhatsApp.
+- For 64-bit Windows 10 and 11, and 64-bit Linux. This is an unofficial version of [ZapFast](https://github.com/crmne/zapfast), based on its 0.22.2 and later changes, and is not made or supported by its authors or by WhatsApp.
 - It does not update itself. New versions appear on the [releases page](https://github.com/maxcodl/zapfast/releases/latest).

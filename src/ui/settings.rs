@@ -813,6 +813,25 @@ fn sections(app: &App) -> Vec<Section> {
             translated(locale, "When off, they say only “New message”."),
             |settings| &mut settings.notification_content,
         );
+        // Other desktops have a full-screen rule of their own.
+        if cfg!(windows) {
+            notifications.toggle(
+                translated(locale, "Use ZapFast's popups"),
+                translated(
+                    locale,
+                    "They follow your theme. When off, Windows shows its own, with the same buttons.",
+                ),
+                |settings| &mut settings.own_popups,
+            );
+            notifications.toggle(
+                translated(locale, "Stay quiet in full screen"),
+                translated(
+                    locale,
+                    "While a video, game or presentation fills the screen, messages and calls go to the notification center without a popup or sound.",
+                ),
+                |settings| &mut settings.quiet_in_full_screen,
+            );
+        }
         notifications.row(title, description, |ui, app| sound_control(ui, app, false));
         notifications.row(
             translated(locale, "Limit repeat notifications"),

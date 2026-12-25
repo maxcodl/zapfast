@@ -590,17 +590,21 @@ impl App {
         // shows. The notification itself stays quiet so the two never play
         // over each other.
         let sound = notification_sound(&self.settings, chat_sound, false, false);
-        if sound != NotificationSound::None {
+        if sound != NotificationSound::None
+            && crate::popup::may_sound(self.settings.quiet_in_full_screen)
+        {
             self.call_rings = Some(call.generation);
         }
         let waker = self.waker.clone();
         self.call_notified = Some(call.generation);
-        self.notifications.show(
-            self.locale,
-            title,
-            body,
-            picture,
-            NotificationSound::None,
+        self.notifications.show_call(
+            crate::notify::Ringing {
+                locale: self.locale,
+                title,
+                body,
+                picture,
+                answers: (!self.app_lock.is_locked()).then_some(call.generation),
+            },
             crate::notify::NotificationTarget {
                 account: self.account().id.clone(),
                 chat: call.chat.clone(),
@@ -608,8 +612,6 @@ impl App {
             },
             std::sync::Arc::clone(&self.notification_opens),
             move || waker.wake(),
-            // A ringing call always notifies; the limit is for repeated messages.
-            false,
         );
     }
 
@@ -670,6 +672,7 @@ impl App {
             std::sync::Arc::clone(&self.notification_opens),
             move || waker.wake(),
             false,
+            crate::notify::Extras::default(),
         );
     }
 
@@ -987,6 +990,67 @@ mod tests {
         app.handle_call_update(update(1, CallPhase::Active));
         assert_eq!(app.call_notified, None);
         assert!(app.call_surface_open(), "the running call is the screen");
+    }
+
+    /// Presses a button of call `generation`'s notification and applies it.
+    fn press(app: &mut App, generation: u64, accept: bool) {
+        let mut click = crate::notify::Click::from(crate::notify::NotificationTarget {
+            account: app.account().id.clone(),
+            chat: ADA.to_owned(),
+            message: None,
+        });
+        click.answer = Some(crate::notify::Answer::Call(crate::notify::CallAnswer {
+            generation,
+            accept,
+        }));
+        app.notification_opens.lock().unwrap().push(click);
+        app.handle_notification_opens();
+        app.apply_actions(&egui::Context::default());
+    }
+
+    #[test]
+    fn a_notifications_buttons_answer_only_the_call_they_rang_for() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = app(directory.path());
+        app.handle_call_update(update(2, CallPhase::Incoming));
+        assert_eq!(app.notifications.shown[0].answers, Some(2));
+        press(&mut app, 1, false);
+        press(&mut app, 1, true);
+        assert!(
+            !sent(&mut commands)
+                .iter()
+                .any(|command| matches!(command, Command::AnswerCall | Command::DeclineCall)),
+            "an earlier call's buttons leave this one ringing"
+        );
+        press(&mut app, 2, false);
+        assert!(
+            sent(&mut commands)
+                .iter()
+                .any(|command| matches!(command, Command::DeclineCall))
+        );
+        assert!(app.call.is_none(), "declined, it leaves the screen");
+        app.handle_call_update(update(3, CallPhase::Incoming));
+        press(&mut app, 3, true);
+        assert!(
+            sent(&mut commands)
+                .iter()
+                .any(|command| matches!(command, Command::AnswerCall))
+        );
+    }
+
+    #[test]
+    fn behind_the_app_lock_a_call_cannot_be_answered_from_its_notification() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut app, mut commands) = app(directory.path());
+        app.app_lock = crate::app_lock::AppLock::new(true);
+        app.handle_call_update(update(1, CallPhase::Incoming));
+        assert_eq!(app.notifications.shown[0].answers, None);
+        press(&mut app, 1, true);
+        assert!(
+            !sent(&mut commands)
+                .iter()
+                .any(|command| matches!(command, Command::AnswerCall))
+        );
     }
 
     #[test]
