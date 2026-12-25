@@ -35,7 +35,7 @@ Windows may say it does not know this app, because it is not signed. Choose **Mo
 
 ## From the original ZapFast
 
-About 150 changes by its authors that are not in one of their releases yet. The parts you are most likely to notice:
+Everything in its [0.23.0-beta.1](https://github.com/crmne/zapfast/releases/tag/v0.23.0-beta.1), about 150 changes by its authors. The original calls it a beta: much of it has only been tried with sample data. The parts you are most likely to notice:
 
 - **Languages:** Arabic, Hebrew, Czech and Ukrainian, with the whole window mirrored for right-to-left languages.
 - **Photos:** the viewer loads the next and previous photos ahead, and a see-through picture stays see-through when you send it.
@@ -51,5 +51,5 @@ About 150 changes by its authors that are not in one of their releases yet. The 
 ## Good to know
 
 - **Linux is new.** It is built and tested automatically, but nobody has tried calls, the microphone, the tray icon or notifications on a real Linux desktop yet.
-- For 64-bit Windows 10 and 11, and 64-bit Linux. This is an unofficial version of [ZapFast](https://github.com/crmne/zapfast), based on its 0.22.2 and later changes, and is not made or supported by its authors or by WhatsApp.
+- For 64-bit Windows 10 and 11, and 64-bit Linux. This is an unofficial version of [ZapFast](https://github.com/crmne/zapfast), based on its 0.23.0-beta.1, and is not made or supported by its authors or by WhatsApp.
 - It does not update itself. New versions appear on the [releases page](https://github.com/maxcodl/zapfast/releases/latest).
