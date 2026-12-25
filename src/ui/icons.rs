@@ -5,6 +5,7 @@ use egui::{Align, Color32, Layout, Rect, Sense, Stroke, Vec2, vec2};
 
 use super::widgets;
 use crate::app::App;
+use crate::bidi::{PainterExt as _, ResponseExt as _};
 use crate::i18n::gettext;
 use crate::model::Action;
 use crate::settings::IconPack;
@@ -106,7 +107,7 @@ fn packs(app: &mut App, ui: &mut egui::Ui) {
                         stroke,
                         egui::StrokeKind::Inside,
                     );
-                    ui.painter().text(
+                    ui.painter().bidi_text(
                         rect.left_top() + vec2(12.0, 19.0),
                         egui::Align2::LEFT_CENTER,
                         &label,
@@ -215,7 +216,7 @@ fn own_icons(app: &mut App, ui: &mut egui::Ui) {
                     };
                     theme::paint_icon(ui, *icon, plate, 20.0, color);
                 }
-                if response.on_hover_text(name).clicked() {
+                if response.bidi_hover_text(name).clicked() {
                     ui.data_mut(|data| {
                         // A second click lets it go, back to every icon.
                         data.insert_temp(picked_id, (!chosen).then_some(*icon));

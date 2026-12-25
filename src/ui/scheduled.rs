@@ -9,6 +9,7 @@
 use egui::{Align, Layout};
 
 use crate::app::App;
+use crate::bidi::TextEditExt as _;
 use crate::model::{Action, Dialog};
 use crate::scheduled::{self, Draft};
 use crate::theme::{self, Icon};
@@ -61,10 +62,12 @@ pub fn compose(app: &mut App, ui: &mut egui::Ui, chat: &str) {
             ui.add(
                 egui::TextEdit::multiline(&mut app.schedule_draft.text)
                     .id(ui.make_persistent_id("scheduled-text"))
-                    .hint_text(
+                    .bidi_hint_text(
+                        ui,
                         egui::RichText::new(hint.as_ref())
                             .color(palette.dim)
                             .font(theme::regular(14.0)),
+                        theme::regular(14.0),
                     )
                     .font(theme::regular(14.0))
                     .text_color(palette.text)
@@ -88,7 +91,7 @@ pub fn compose(app: &mut App, ui: &mut egui::Ui, chat: &str) {
         ui.add(
             egui::TextEdit::singleline(&mut app.schedule_draft.date)
                 .id(ui.make_persistent_id("scheduled-date"))
-                .hint_text(date_hint.as_ref())
+                .bidi_hint_text(ui, &*date_hint, theme::regular(14.0))
                 .font(theme::regular(14.0))
                 .align(egui::Align2::LEFT_CENTER)
                 .margin(egui::Margin::symmetric(10, 8))
@@ -99,7 +102,7 @@ pub fn compose(app: &mut App, ui: &mut egui::Ui, chat: &str) {
         ui.add(
             egui::TextEdit::singleline(&mut app.schedule_draft.time)
                 .id(ui.make_persistent_id("scheduled-time"))
-                .hint_text(time_hint.as_ref())
+                .bidi_hint_text(ui, &*time_hint, theme::regular(14.0))
                 .font(theme::regular(14.0))
                 .align(egui::Align2::LEFT_CENTER)
                 .margin(egui::Margin::symmetric(10, 8))
@@ -149,15 +152,16 @@ pub fn compose(app: &mut App, ui: &mut egui::Ui, chat: &str) {
         }
     }
     ui.add(
-        egui::Label::new(
+        crate::bidi::label_widget(
+            ui,
             egui::RichText::new(crate::i18n::gettext(
                 locale,
                 "ZapFast puts the message back in the chat's text box at that time and reminds you. You press Send. If ZapFast is closed then, it reminds you when it next opens.",
             ))
             .font(theme::regular(12.5))
             .color(palette.secondary),
-        )
-        .wrap(),
+            egui::TextWrapMode::Wrap,
+        ),
     );
 
     ui.add_space(8.0);

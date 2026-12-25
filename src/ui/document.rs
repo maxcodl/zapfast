@@ -10,6 +10,7 @@ use egui::{Align, Color32, Layout, Margin, Rect, Sense, Stroke, Vec2, pos2, vec2
 
 use super::widgets;
 use crate::app::App;
+use crate::bidi::PainterExt as _;
 use crate::i18n::{Locale, gettext};
 use crate::model::{Action, Dialog};
 use crate::office::blocks::{self, Block, Inline};
@@ -371,7 +372,7 @@ fn pages(
                     .corner_radius(3.0)
                     .paint_at(ui, rect),
                 None if viewer.page_failed(page) => {
-                    ui.painter().text(
+                    ui.painter().bidi_text(
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
                         gettext(locale, "This page could not be shown"),
@@ -507,7 +508,7 @@ fn styled(ui: &mut egui::Ui, text: &Inline, size: f32, strong: bool, palette: &P
             },
         );
     }
-    ui.add(egui::Label::new(job).wrap().selectable(true));
+    ui.add(crate::bidi::label_widget(ui, job, egui::TextWrapMode::Wrap).selectable(true));
 }
 
 fn draw(ui: &mut egui::Ui, block: &Block, package: &Package, palette: &Palette) {
@@ -651,7 +652,7 @@ fn grid(ui: &mut egui::Ui, sheet: &Sheet, chosen: usize, palette: &Palette) {
                     color,
                 );
                 job.wrap = egui::text::TextWrapping::truncate_at_width(inner.width().max(1.0));
-                let galley = painter.layout_job(job);
+                let galley = painter.bidi_layout_job(job);
                 let x = if number {
                     inner.right() - galley.size().x
                 } else {

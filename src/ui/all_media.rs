@@ -4,6 +4,7 @@
 use egui::{Align, Align2, Frame, Layout, Margin, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
 use crate::app::App;
+use crate::bidi::PainterExt as _;
 use crate::model::{Action, ChatMedia, Content, Dialog, MediaTab};
 use crate::theme::{self, Icon};
 
@@ -180,14 +181,14 @@ fn header(app: &mut App, ui: &mut egui::Ui, tab: MediaTab) {
     // A window too tight for the title beside the tabs keeps the tabs.
     let roomy = rect.width() >= 760.0;
     if roomy {
-        ui.painter().text(
+        ui.painter().bidi_text(
             pos2(inner.left(), rect.center().y - 1.0),
             Align2::LEFT_BOTTOM,
             crate::i18n::gettext(app.locale, "Media"),
             theme::medium(16.0),
             palette.text,
         );
-        ui.painter().text(
+        ui.painter().bidi_text(
             pos2(inner.left(), rect.center().y + 2.0),
             Align2::LEFT_TOP,
             crate::i18n::gettext(app.locale, "Media from all chats"),
@@ -262,7 +263,7 @@ fn header(app: &mut App, ui: &mut egui::Ui, tab: MediaTab) {
         } else {
             palette.secondary
         };
-        ui.painter().text(
+        ui.painter().bidi_text(
             cell.center(),
             Align2::CENTER_CENTER,
             &label,

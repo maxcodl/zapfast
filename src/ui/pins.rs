@@ -142,8 +142,7 @@ fn pinned(app: &mut App, ui: &mut egui::Ui, chat: &str, row: &crate::archive::Pi
         app.actions.push(Action::SetMessagePinned {
             chat: chat.to_owned(),
             message: row.id.clone(),
-            pinned: false,
-            secs: 0,
+            duration: None,
         });
     } else if response.clicked() {
         app.actions.push(Action::OpenMessage {

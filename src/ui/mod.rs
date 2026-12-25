@@ -27,6 +27,7 @@ pub mod login;
 pub mod look;
 pub mod menu;
 pub mod message_info;
+pub(crate) mod mirror;
 pub mod new_group;
 pub(crate) mod overlay;
 pub mod pane;
@@ -46,12 +47,14 @@ use egui::{Align2, CornerRadius, Frame, Margin, Stroke, vec2};
 
 use crate::app::App;
 use crate::backend::LinkStatus;
+use crate::bidi::{PainterExt as _, ResponseExt as _};
 use crate::model::{Action, Page, SidebarDisplayMode, ToastKind};
 use crate::theme::{self, Icon};
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let ctx = &ctx;
+    mirror::set_rtl(ctx, app.locale.rtl());
     track_keyboard_focus(ctx);
     info::release_thumbnails(app, ctx);
     picker::release_gif_animations(app, ctx);
@@ -80,7 +83,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         && app.picture_edit.is_none()
         && app.camera.is_none()
         && app.sticker_view.is_none()
-        && app.emoji_start.is_none()
+        && !app.emoji_suggestions_open()
         && app.mention_start.is_none()
         // Selection keeps egui's order so Tab can reach message checkboxes.
         && app.selection.is_none()
@@ -166,6 +169,16 @@ fn list_pane_only(app: &App) -> bool {
 /// while the app is locked.
 fn announce(app: &mut App, ctx: &egui::Context) {
     app.announcer.show(ctx, !app.app_lock.is_locked());
+}
+
+/// A panel at the start of the window: the left, or the right when the
+/// interface is mirrored for a right-to-left language.
+pub(crate) fn start_panel(locale: crate::i18n::Locale, id: impl egui::AsIdSalt) -> egui::Panel {
+    if locale.rtl() {
+        egui::Panel::right(id)
+    } else {
+        egui::Panel::left(id)
+    }
 }
 
 /// The chat list, or the open chat or page with the list beside it unless
@@ -496,6 +509,11 @@ fn central_frame(app: &App) -> Frame {
 /// a menu.
 fn history_buttons(app: &mut App, ctx: &egui::Context) {
     if app.image_preview.is_some()
+        || app.picture_edit.is_some()
+        || app.camera.is_some()
+        || app.sticker_view.is_some()
+        // The call screen covers the chats.
+        || (app.call.is_some() && !app.call_surface_hidden)
         || app.dialog.is_some()
         || app.show_update
         || app.picker.is_some()
@@ -632,12 +650,9 @@ fn focus_ring(app: &App, ctx: &egui::Context) {
         |outline| outline.radius,
     );
     let clip = custom.map_or(response.interact_rect, |outline| outline.clip);
-    // An inset accent border would disappear on a filled primary button.
-    let color = if custom.is_some_and(|outline| outline.fill == app.palette.accent) {
-        app.palette.on_accent
-    } else {
-        app.palette.accent
-    };
+    let color = app
+        .palette
+        .focus_ring(custom.map_or(egui::Color32::TRANSPARENT, |outline| outline.fill));
     // Paint in the control's own layer. A global Tooltip layer would put
     // focus above dialogs, menus, and even toast notifications.
     ctx.layer_painter(response.layer_id)
@@ -744,7 +759,7 @@ fn banner(app: &mut App, ui: &mut egui::Ui) {
             true,
             None,
         ),
-        LinkStatus::Failed(message) => (
+        LinkStatus::Failed(message) | LinkStatus::KeyLost(message) => (
             Icon::CircleAlert,
             message.clone(),
             palette.danger,
@@ -773,15 +788,23 @@ fn banner(app: &mut App, ui: &mut egui::Ui) {
             let room = caption_room(ui.ctx(), ui.max_rect(), BANNER_MIN_CONTENT);
             caption_drag(ui, ui.max_rect().with_max_y(ui.max_rect().top() + room.top));
             ui.add_space(room.top);
-            ui.horizontal(|ui| {
-                ui.add_space(room.left);
+            // Mirrored, the banner reads from the right; the room for the
+            // caption buttons stays on their side.
+            let rtl = mirror::rtl(ui.ctx());
+            let (start, end) = if rtl {
+                (room.right, room.left)
+            } else {
+                (room.left, room.right)
+            };
+            mirror::horizontal(ui, rtl, |ui| {
+                ui.add_space(start);
                 // Progress/connection events wake the window. A long history
                 // sync must not redraw every message just to spin this icon.
                 theme::icon(ui, icon, 15.0, color);
                 theme::text(ui, text, theme::medium(13.0), palette.text);
                 if retry || download.is_some() {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_space(room.right);
+                    ui.with_layout(mirror::from_end(ui, egui::Align::Center), |ui| {
+                        ui.add_space(end);
                         if download.is_some() {
                             if theme::soft_button(
                                 ui,
@@ -841,8 +864,14 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
         .map_or(20.0, |composer| {
             ctx.content_rect().bottom() - composer.top() + 12.0
         });
+    // Over the conversation, never the chat list: mirrored, it is on the left.
+    let (corner, offset) = if app.locale.rtl() {
+        (Align2::LEFT_BOTTOM, vec2(20.0, -bottom))
+    } else {
+        (Align2::RIGHT_BOTTOM, vec2(-20.0, -bottom))
+    };
     egui::Area::new(egui::Id::unique("toasts"))
-        .anchor(Align2::RIGHT_BOTTOM, vec2(-20.0, -bottom))
+        .anchor(corner, offset)
         .order(egui::Order::Tooltip)
         .interactable(has_buttons)
         .show(ctx, |ui| {
@@ -857,9 +886,9 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                 .iter()
                 .map(|toast| {
                     let message = toast.message.clone();
-                    let laid = ui
-                        .painter()
-                        .layout(message, font.clone(), palette.text, longest);
+                    let laid =
+                        ui.painter()
+                            .bidi_layout(message, font.clone(), palette.text, longest);
                     laid.size().x
                         + 26.0
                         + if toast.kind == ToastKind::Error {
@@ -897,10 +926,13 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                 } else {
                     0.0
                 };
-                // The stack is anchored right, so each toast ends there.
+                // The stack is anchored right, so each toast ends there;
+                // mirrored, it is anchored left and each starts there.
                 crate::motion::drifting(ui, below, 1.0, |ui| {
                     ui.horizontal_top(|ui| {
-                        ui.add_space(widest - widths[index]);
+                        if !app.locale.rtl() {
+                            ui.add_space(widest - widths[index]);
+                        }
                         Frame::new()
                             .fill(palette.overlay)
                             .stroke(Stroke::new(1.0, palette.outline))
@@ -924,7 +956,7 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                                     usize::MAX,
                                 );
                                 ui.set_width(widths[index]);
-                                ui.horizontal(|ui| {
+                                mirror::horizontal(ui, app.locale.rtl(), |ui| {
                                     ui.set_min_height(text.size().y.max(26.0));
                                     let (icon, color) = if error {
                                         (Icon::CircleAlert, palette.danger)
@@ -941,7 +973,7 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                                     });
                                     if let Some(undo) = &toast.undo {
                                         ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            mirror::from_end(ui, egui::Align::Center),
                                             |ui| {
                                                 let button = theme::soft_button(
                                                     ui,
@@ -963,7 +995,7 @@ fn toasts(app: &mut App, ctx: &egui::Context) {
                                     }
                                     if error {
                                         ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            mirror::from_end(ui, egui::Align::Center),
                                             |ui| {
                                                 let close = theme::icon_button(
                                                     ui,
@@ -1265,7 +1297,7 @@ fn windows_caption(
                     (false, _) => palette.secondary,
                 };
                 theme::paint_icon(ui, icon, plate, 14.0, color);
-                if response.on_hover_text(label).clicked() {
+                if response.bidi_hover_text(label).clicked() {
                     ui.ctx().send_viewport_cmd(command);
                 }
             }
@@ -1467,6 +1499,57 @@ mod idle_tests {
         // A dialog is not a place, and the buttons stay out of it.
         app.dialog = Some(crate::model::Dialog::NewChat);
         assert!(press(&mut app, egui::PointerButton::Extra1).is_empty());
+        app.dialog = None;
+        // Nor do they reach the chats under the cropper, the camera, an open
+        // sticker or a call.
+        let inert = |app: &mut App, over: &str| {
+            for button in [egui::PointerButton::Extra1, egui::PointerButton::Extra2] {
+                assert!(press(app, button).is_empty(), "{over}");
+            }
+        };
+        app.picture_edit = Some(crate::model::PictureEdit::new(
+            Default::default(),
+            crate::model::PictureSource::File("x.png".into()),
+            10,
+            10,
+        ));
+        inert(&mut app, "the cropper");
+        app.picture_edit = None;
+        app.camera = Some(crate::camera::Viewfinder::showing(egui::ColorImage::new(
+            [1, 1],
+            vec![egui::Color32::RED],
+        )));
+        inert(&mut app, "the camera");
+        app.camera = None;
+        app.sticker_view = Some(crate::image_preview::StickerPreview::new("x.webp".into()));
+        inert(&mut app, "a sticker");
+        app.sticker_view = None;
+        app.call = Some(crate::calls::CallUpdate {
+            generation: 1,
+            chat: "1@s.whatsapp.net".into(),
+            direction: crate::model::CallDirection::Outgoing,
+            video: false,
+            phase: crate::calls::CallPhase::Active,
+            started: Some(std::time::Instant::now()),
+            muted: false,
+            camera_on: false,
+            speaker_muted: false,
+            remote_video: false,
+            video_requested: false,
+            outcome: None,
+            peer_audio: None,
+            lost_devices: Vec::new(),
+            microphone: None,
+            speaker: None,
+            camera: None,
+            group: None,
+        });
+        inert(&mut app, "the call screen");
+        app.call_surface_hidden = true;
+        assert!(
+            press(&mut app, egui::PointerButton::Extra1).contains(&Action::NavigateBack),
+            "a call behind its bar leaves the chats to the reader"
+        );
     }
 
     #[test]
@@ -1772,10 +1855,14 @@ mod idle_tests {
             "the chat starts at the edge: {header:?}"
         );
 
-        let back = ctx
+        let back_rect = ctx
             .data(|data| data.get_temp::<egui::Rect>(conversation::back_button_id()))
-            .expect("Back is drawn")
-            .center();
+            .expect("Back is drawn");
+        assert!(
+            back_rect.center().x < header.center().x,
+            "Back sits on the left of the header: back={back_rect:?}, header={header:?}"
+        );
+        let back = back_rect.center();
         let press = |pressed| egui::Event::PointerButton {
             pos: back,
             button: egui::PointerButton::Primary,
@@ -1793,6 +1880,36 @@ mod idle_tests {
             "Back returns to the list: {:?}",
             app.actions
         );
+
+        // Mirrored, Back starts the header from the right, as far in. On macOS
+        // only the left end clears the traffic lights, so that room is not
+        // mirrored with it. The preview covers that on every platform.
+        for mac in [false, true] {
+            if mac {
+                crate::theme::preview_macos(&ctx);
+            }
+            let mut inset = |locale: crate::i18n::Locale| {
+                app.locale = locale;
+                let (_, header) = run(&mut app, 480.0, Vec::new());
+                let header = header.expect("the conversation header is drawn");
+                let back = ctx
+                    .data(|data| data.get_temp::<egui::Rect>(conversation::back_button_id()))
+                    .expect("Back is drawn");
+                if locale.rtl() {
+                    header.right() - back.right()
+                } else {
+                    back.left() - header.left()
+                }
+            };
+            let left = inset(crate::i18n::Locale::English);
+            let right = inset(crate::i18n::Locale::Arabic);
+            let lights = rail::lights_past(&ctx, 0.0);
+            assert!(!mac || lights > 0.0, "the traffic lights take room");
+            assert!(
+                (left - lights - right).abs() < 1.0,
+                "macOS {mac}: {left} from the left, {lights} of it for the lights, {right} from the right"
+            );
+        }
     }
 
     #[test]
