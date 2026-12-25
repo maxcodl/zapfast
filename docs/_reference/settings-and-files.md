@@ -21,7 +21,7 @@ On Linux:
 | Wallpaper image | `~/.local/state/zapfast/accounts/<id>/wallpaper.jpg` | Copy of the chosen picture (or `.png`, `.webp`, `.gif`) |
 | Notification sounds | `~/.local/state/zapfast/sounds/` | Copies of the chosen message and mention sounds |
 | Chat notification sounds | `~/.local/state/zapfast/accounts/<id>/chat-sounds/` | Copies of the sounds chosen for each chat |
-| Attachments, avatars | `~/.cache/zapfast/accounts/<id>/` | Safe to delete; available files download again when viewed |
+| Attachments, avatars | `~/.cache/zapfast/accounts/<id>/` | Attachments are sorted into `Images`, `Videos`, `Audio`, `Stickers` and `Documents` under `media/`. Safe to delete; available files download again when viewed |
 | Last run's log | `~/.local/state/zapfast/zapfast.log` | `--verbose` for more |
 | The run before's log | `~/.local/state/zapfast/zapfast.previous.log` | Kept for one more start |
 | Crash log | `~/.local/state/zapfast/panic.log` | Safe to delete |

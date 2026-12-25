@@ -14563,7 +14563,9 @@ fn entering_messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) 
 const ARRIVAL_SLIDE: f64 = 0.45;
 /// How long after a message arrives the rows may still move to make room.
 const ARRIVAL_SETTLES: f64 = 0.15;
-/// More messages than this at once, as after a reconnect, do not slide.
+/// More messages than this in one run, each within `ARRIVAL_SLIDE` of the last,
+/// as after a reconnect, do not slide: slides that kept adding up drew the
+/// whole chat far below its place.
 const ARRIVAL_MOST: usize = 3;
 
 /// How the messages on screen were last drawn while sliding.
@@ -14594,6 +14596,9 @@ struct Arrival {
     anchor: String,
     top: f32,
     arrived: f64,
+    /// When the newest message came, and how many came in the same run.
+    latest: f64,
+    run: usize,
     /// How far below their places the rows were when the slide began.
     from: f32,
     since: f64,
@@ -14641,6 +14646,8 @@ fn arrival_shift(
         anchor: newest.id.clone(),
         top: f32::NAN,
         arrived: f64::NEG_INFINITY,
+        latest: f64::NEG_INFINITY,
+        run: 0,
         from: 0.0,
         since: f64::NEG_INFINITY,
     });
@@ -14653,13 +14660,24 @@ fn arrival_shift(
     }
     if now.newest != newest.id {
         // Follow the message that was the last one until now.
-        let recent = messages.iter().rev().skip(1).take(ARRIVAL_MOST);
-        if now.at_bottom && recent.clone().any(|message| message.id == now.newest) {
+        let mut recent = messages.iter().rev().skip(1).take(ARRIVAL_MOST);
+        let came = recent
+            .position(|message| message.id == now.newest)
+            .map_or(ARRIVAL_MOST + 1, |before| before + 1);
+        if time - now.latest > ARRIVAL_SLIDE {
+            now.run = 0;
+        }
+        now.run += came;
+        now.latest = time;
+        if now.at_bottom && now.run <= ARRIVAL_MOST {
             if now.anchor != now.newest {
                 now.anchor.clone_from(&now.newest);
                 now.top = f32::NAN;
             }
             now.arrived = time;
+        } else {
+            // A slide under way finishes, and nothing more adds to it.
+            now.arrived = f64::NEG_INFINITY;
         }
         now.newest.clone_from(&newest.id);
     }

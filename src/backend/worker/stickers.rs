@@ -515,6 +515,22 @@ impl Worker {
         known
     }
 
+    /// Files the emojis read from new and changed stickers, and lists the
+    /// stickers again with them.
+    pub(super) fn sticker_emojis_read(&mut self, read: Vec<(PathBuf, super::EmojiStamp)>) {
+        self.emojis_reading = false;
+        let again = std::mem::take(&mut self.emojis_wanted);
+        if !read.is_empty()
+            && let Err(error) = self.archive.put_sticker_emojis(&read)
+        {
+            log::warn!("could not keep the stickers' emojis: {error}");
+        }
+        if again || !read.is_empty() {
+            self.emoji_cache.extend(read);
+            self.emit_stickers();
+        }
+    }
+
     /// Takes a sticker out of Recent here and on the phone.
     pub(super) fn remove_recent_sticker(&mut self, path: &Path) {
         let Some(hash) = self.recent_hashes.get(path).cloned() else {
@@ -2851,13 +2867,9 @@ mod tests {
             std::thread::yield_now();
         };
         assert_eq!(read.len(), 1);
-        worker.emojis_reading = false;
-        worker.emoji_cache.extend(read);
-        worker.emit_stickers();
-        assert_eq!(
-            listed(&events),
-            [(1, HashMap::from([(file, vec!["🦆".to_owned()])]))]
-        );
+        worker.sticker_emojis_read(read);
+        let known = HashMap::from([(file, vec!["🦆".to_owned()])]);
+        assert_eq!(listed(&events), [(1, known.clone())]);
         // Nothing changed, so nothing is read again.
         let again = loop {
             if let Ok(Command::StickerEmojisRead(read)) = commands.try_recv() {
@@ -2866,6 +2878,19 @@ mod tests {
             std::thread::yield_now();
         };
         assert!(again.is_empty());
+        worker.sticker_emojis_read(again);
+
+        // The next start knows them at once, and reads no file again.
+        worker.emoji_cache = worker.archive.sticker_emojis().expect("kept");
+        worker.emit_stickers();
+        assert_eq!(listed(&events), [(1, known)]);
+        let after_restart = loop {
+            if let Ok(Command::StickerEmojisRead(read)) = commands.try_recv() {
+                break read;
+            }
+            std::thread::yield_now();
+        };
+        assert!(after_restart.is_empty(), "the kept stamps still match");
     }
 
     /// A picker opened while lock state was unknown got an empty Received

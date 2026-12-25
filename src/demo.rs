@@ -33757,6 +33757,87 @@ mod bubble_detail_tests {
         );
     }
 
+    /// Messages missed while the app was closed come a few frames apart, not
+    /// all at once: the slide each would start must not add to the last, which
+    /// drew the whole chat far below its place until the catch-up ended.
+    #[test]
+    fn a_catch_up_arriving_message_by_message_stays_in_place() {
+        let chat = SAMPLES[0].id;
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        app.open_chat = Some(chat.into());
+        app.scroll_to_bottom = true;
+        let mut time = 10.0;
+        // Where the newest message's words are drawn on the next frame.
+        let mut drawn = |app: &mut App, words: &str| {
+            time += 1.0 / 60.0;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1180.0, 780.0),
+                    )),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx().clone();
+                    app.background_frame(&ctx);
+                    app.frame_ui(ui);
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == words => Some(text.pos.y),
+                    _ => None,
+                })
+        };
+        for _ in 0..30 {
+            drawn(&mut app, "");
+        }
+        let mut places = Vec::new();
+        for n in 0..120 {
+            let words = format!("missed {n}");
+            let row = message(
+                chat,
+                &format!("missed-{n}"),
+                false,
+                crate::util::now(),
+                Content::text(words.clone()),
+            );
+            app.conversations.get_mut(chat).unwrap().messages.push(row);
+            app.scroll_to_bottom = true;
+            // The view reaches the end the frame after a message is laid out.
+            let first = drawn(&mut app, &words);
+            let second = drawn(&mut app, &words);
+            let third = drawn(&mut app, &words);
+            places.push((first, second, third));
+        }
+        let rest = (0..60)
+            .filter_map(|_| drawn(&mut app, "missed 119"))
+            .last()
+            .expect("the newest message is drawn");
+        // The first few still slide in; from then on each is simply there,
+        // after at most the one row the view has yet to scroll by.
+        for place in &places[40..] {
+            let &(Some(first), Some(second), Some(third)) = place else {
+                panic!("the newest message is not drawn: {place:?}");
+            };
+            assert!(
+                first < rest + 40.0 && (second - rest).abs() < 1.5 && (third - rest).abs() < 1.5,
+                "the newest message rests at {rest}, but was drawn at {first}, {second}, {third}"
+            );
+            assert!(
+                second <= first && third <= second,
+                "rows only rise: {first}, {second}, {third}"
+            );
+        }
+    }
+
     /// A voice message changes from one of the theme's colours to the other
     /// once it is heard, and nothing else marks it.
     #[test]

@@ -11,8 +11,11 @@
 //! to fetch it, and whether the phone has been told.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 
-use super::{Archive, Result, params};
+use super::{Archive, Batch, Result, params};
+use crate::backend::EmojiStamp;
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS removed_recent_stickers (
@@ -25,6 +28,12 @@ CREATE TABLE IF NOT EXISTS favorite_stickers (
     updated_at INTEGER NOT NULL,
     action BLOB,
     pushed INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS sticker_emojis (
+    path TEXT PRIMARY KEY,
+    size INTEGER NOT NULL,
+    modified INTEGER,
+    emojis TEXT NOT NULL
 );
 ";
 
@@ -41,6 +50,49 @@ pub struct FavoriteSticker {
 }
 
 impl Archive {
+    /// Keeps the emojis read from sticker files, so a later start need not
+    /// open every file again before a search by emoji finds them.
+    pub fn put_sticker_emojis(&self, read: &[(PathBuf, EmojiStamp)]) -> Result<()> {
+        let batch = Batch::begin(&self.connection)?;
+        {
+            let mut statement = batch.prepare(
+                "INSERT OR REPLACE INTO sticker_emojis (path, size, modified, emojis)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (path, ((size, modified), emojis)) in read {
+                // A path that is not Unicode would come back as another one.
+                let Some(path) = path.to_str() else { continue };
+                let modified = modified
+                    .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map(|since| since.as_nanos() as i64);
+                statement.execute(params![path, *size as i64, modified, emojis.join(" ")])?;
+            }
+        }
+        batch.commit()
+    }
+
+    /// The emojis kept for each sticker file, with the size and time the file
+    /// had when they were read.
+    pub fn sticker_emojis(&self) -> Result<HashMap<PathBuf, EmojiStamp>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT path, size, modified, emojis FROM sticker_emojis")?;
+        let rows = statement.query_map([], |row| {
+            let modified = row
+                .get::<_, Option<i64>>(2)?
+                .map(|nanos| SystemTime::UNIX_EPOCH + Duration::from_nanos(nanos as u64));
+            let emojis = row.get::<_, String>(3)?;
+            Ok((
+                PathBuf::from(row.get::<_, String>(0)?),
+                (
+                    (row.get::<_, i64>(1)? as u64, modified),
+                    emojis.split_whitespace().map(str::to_owned).collect(),
+                ),
+            ))
+        })?;
+        rows.collect()
+    }
+
     /// Hides a sticker from Recent for every use up to `at` (Unix seconds).
     pub fn remove_recent_sticker(&self, hash: &str, at: i64) -> Result<()> {
         self.connection.execute(

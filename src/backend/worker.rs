@@ -730,7 +730,7 @@ async fn fetch_attachment(
     if downloadable.file_length().is_some_and(|size| size > limit) {
         return Err(ATTACHMENT_LIMIT_ERROR.to_owned());
     }
-    debug_assert_eq!(path.parent(), Some(dir));
+    debug_assert!(path.starts_with(dir));
     let (target, temporary, file) = stage_attachment(path, cache).await?;
     let _staged = Staged(temporary.clone());
     let result = client
@@ -1047,6 +1047,60 @@ fn share_sticker_files(dir: &Path) -> io::Result<()> {
         }
     }
     std::fs::write(record, b"")
+}
+
+/// The folders of the media cache, one for each kind of file.
+const MEDIA_FOLDERS: [&str; 5] = ["Images", "Videos", "Audio", "Stickers", "Documents"];
+
+/// The folder of the media cache that `path` belongs in. It goes by the
+/// extension alone, so a file's place follows from its name.
+fn media_folder(path: &Path) -> &'static str {
+    let extension = path
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "heic" | "heif" | "avif" | "tif" | "tiff" => {
+            "Images"
+        }
+        "mp4" | "3gp" | "3gpp" | "mov" | "quicktime" | "mkv" | "webm" | "avi" | "m4v" => "Videos",
+        "ogg" | "opus" | "mp3" | "mpeg" | "m4a" | "aac" | "wav" | "amr" | "flac" => "Audio",
+        "webp" | "was" => "Stickers",
+        _ => "Documents",
+    }
+}
+
+/// `path`, a file directly in the media cache, inside the folder of its kind.
+fn sorted_media_path(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default();
+    path.with_file_name(media_folder(path)).join(name)
+}
+
+/// Moves the files older versions left directly in the media cache `dir` into
+/// the folder of their kind. One that cannot move stays, and still opens.
+fn sort_media_files(dir: &Path) -> io::Result<()> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let (mut moved, mut left) = (0, 0);
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if !entry.file_type()?.is_file() || is_staging(&path) {
+            continue;
+        }
+        std::fs::create_dir_all(dir.join(media_folder(&path)))?;
+        match std::fs::rename(&path, sorted_media_path(&path)) {
+            Ok(()) => moved += 1,
+            Err(_) => left += 1,
+        }
+    }
+    if moved + left > 0 {
+        log::info!("attachments: {moved} sorted into folders, {left} left in place");
+    }
+    Ok(())
 }
 
 /// Whether `path` is a download still being written.
@@ -1546,6 +1600,10 @@ pub async fn run(
             && archive
                 .set_meta(contact_names::FIRST_NAMES_RECOVERED, "complete")
                 .is_ok());
+    let emoji_cache = archive.sticker_emojis().unwrap_or_else(|error| {
+        log::warn!("could not read the stickers' emojis kept: {error}");
+        HashMap::new()
+    });
     // Only stars synced before ZapFast followed them were consumed unseen.
     let stars_recovered = archive
         .meta(star_recovery::STARS_RECOVERED)
@@ -1663,7 +1721,7 @@ pub async fn run(
         sticker_fetches: HashSet::new(),
         sticker_downloads: HashSet::new(),
         recent_hashes: HashMap::new(),
-        emoji_cache: HashMap::new(),
+        emoji_cache,
         emojis_reading: false,
         emojis_wanted: false,
         favorite_fetches: HashSet::new(),
@@ -1730,8 +1788,14 @@ pub async fn run(
     worker.backfill_group_status_mentions();
     worker.backfill_interactive();
     worker.adopt_broadcast_lists();
+    if let Err(error) = sort_media_files(&worker.dirs.media_cache_dir()) {
+        log::warn!("could not sort the attachment cache: {error}");
+    }
     worker.relocate_media();
     discard_attachment_staging(&worker.dirs.media_cache_dir());
+    for folder in MEDIA_FOLDERS {
+        discard_attachment_staging(&worker.dirs.media_cache_dir().join(folder));
+    }
     discard_attachment_staging(&worker.dirs.sticker_cache_dir());
     // Saved stickers are user data, but an interrupted download's staging
     // file never is: a favourite fetched when the process died would
@@ -3739,8 +3803,10 @@ impl Worker {
 
     /// The file of this name in the media cache, if the attachment has one.
     fn cached_copy(&self, path: &Path) -> Option<PathBuf> {
-        let name = path.file_name()?;
-        Some(self.dirs.media_cache_dir().join(name)).filter(|copy| copy.exists())
+        let flat = self.dirs.media_cache_dir().join(path.file_name()?);
+        [sorted_media_path(&flat), flat]
+            .into_iter()
+            .find(|copy| copy.exists())
     }
 
     /// Mends one attachment the reader failed to open, as `relocate_media`
@@ -3769,6 +3835,15 @@ impl Worker {
     /// Re-derives archived rows from raw protobufs after parser changes. Also
     /// repairs moved attachment paths or clears missing files for redownload.
     fn relocate_media(&mut self) {
+        // One commit: sorting the cache re-points every attachment at once.
+        let batched = self.archive.begin_batch().is_ok();
+        self.relocate_media_rows();
+        if batched && let Err(error) = self.archive.end_batch() {
+            log::warn!("could not save where attachments moved: {error}");
+        }
+    }
+
+    fn relocate_media_rows(&mut self) {
         let rows = match self.archive.media_paths().and_then(|rows| {
             let mut all: Vec<_> = rows
                 .into_iter()
@@ -3788,10 +3863,19 @@ impl Worker {
                 return;
             }
         };
+        for status in self.archive.statuses().unwrap_or_default() {
+            if let Some(path) = status.content.media().and_then(|media| media.path.as_ref())
+                && !path.exists()
+                && let Some(copy) = self.cached_copy(path)
+            {
+                let _ = self.archive.set_status_media_path(&status.id, &copy);
+            }
+        }
         // A clip lives only in the cache: one that is gone downloads again.
         for (chat, id, path) in self.archive.motion_paths().unwrap_or_default() {
             if !path.exists() {
-                let _ = self.archive.put_motion_path(&chat, &id, None);
+                let copy = self.cached_copy(&path);
+                let _ = self.archive.put_motion_path(&chat, &id, copy.as_deref());
             }
         }
         let (mut moved, mut forgotten) = (0, 0);
@@ -10035,12 +10119,7 @@ impl Worker {
                 });
             }
             Command::StickerEmojisRead(read) => {
-                self.emojis_reading = false;
-                let again = std::mem::take(&mut self.emojis_wanted);
-                if again || !read.is_empty() {
-                    self.emoji_cache.extend(read);
-                    self.emit_stickers();
-                }
+                self.sticker_emojis_read(read);
             }
             Command::EditSticker { path } => {
                 let commands = self.commands.clone();
@@ -13045,13 +13124,19 @@ impl Worker {
                     file_name.as_deref(),
                 )
             };
-            let cache_path = unnamed(&cache);
+            let cache_path = sorted_media_path(&unnamed(&cache));
             let named = file_name
                 .as_deref()
                 .filter(|_| own_folder)
                 .and_then(|name| named_media_path(&dir, &mime, name));
             let keep_others = named.is_some();
-            let path = named.unwrap_or_else(|| unnamed(&dir));
+            let path = named.unwrap_or_else(|| {
+                if own_folder {
+                    unnamed(&dir)
+                } else {
+                    cache_path.clone()
+                }
+            });
             let result = with_attachment_deadline(deadline, async {
                 if let Some(local) = &local
                     && copy_sticker(local, &cache_path).await.is_ok()
@@ -13059,7 +13144,11 @@ impl Worker {
                     return Ok(cache_path);
                 }
                 if let Some((copy, mime)) = &hd {
-                    let hd_path = derived_media_path(&dir, &chat, &id, HD_SUFFIX, mime);
+                    let hd_path = if own_folder {
+                        slot_media_path(&dir, &chat, &id, Some(HD_SUFFIX), mime, None)
+                    } else {
+                        derived_media_path(&dir, &chat, &id, HD_SUFFIX, mime)
+                    };
                     match fetch_attachment(
                         &client,
                         &**copy,
@@ -15899,18 +15988,19 @@ fn named_media_path(dir: &Path, mime: &str, file_name: &str) -> Option<PathBuf> 
     Some(dir.join(format!("{stem}.{extension}")))
 }
 
-/// Where message `id`'s attachment lives in `dir`: a digest that tells it
+/// Where message `id`'s attachment lives in the media cache `dir`: the folder
+/// of its kind, then a digest that tells it
 /// from every other message's file, then a readable part (a document keeps
 /// its name).
 fn media_path(dir: &Path, chat: &str, id: &str, mime: &str, file_name: Option<&str>) -> PathBuf {
-    slot_media_path(dir, chat, id, None, mime, file_name)
+    sorted_media_path(&slot_media_path(dir, chat, id, None, mime, file_name))
 }
 
 /// Where a file derived from message `id` (a motion photo's clip, an audio
 /// sticker's sound, a carousel card's picture) lives in the cache: `slot`
 /// names which one, kept apart from every message's own file.
 fn derived_media_path(dir: &Path, chat: &str, id: &str, slot: &str, mime: &str) -> PathBuf {
-    slot_media_path(dir, chat, id, Some(slot), mime, None)
+    sorted_media_path(&slot_media_path(dir, chat, id, Some(slot), mime, None))
 }
 
 /// A digest of everything that tells one cached file from another: the
@@ -18107,7 +18197,7 @@ pub(super) async fn file_outbound(
             &prepared.mime,
             prepared.file_name.as_deref(),
         );
-        tokio::fs::create_dir_all(dir)
+        tokio::fs::create_dir_all(path.parent().unwrap_or(dir))
             .await
             .map_err(|error| error.to_string())?;
         tokio::fs::write(&path, &prepared.bytes)
@@ -20443,7 +20533,7 @@ mod tests {
     }
 
     #[test]
-    fn media_paths_and_staging_stay_direct_children_for_hostile_metadata() {
+    fn media_paths_and_staging_stay_in_their_folder_for_hostile_metadata() {
         let dir = Path::new("cache").join("media");
         for input in [
             "../",
@@ -20467,8 +20557,13 @@ mod tests {
             for name in [None, Some(input)] {
                 let path = media_path(&dir, input, input, &format!("image/{input}"), name);
                 for candidate in [path.clone(), temporary_attachment_path(&path)] {
-                    assert_eq!(candidate.parent(), Some(dir.as_path()), "{candidate:?}");
-                    let relative = candidate.strip_prefix(&dir).unwrap();
+                    let folder = candidate.parent().unwrap();
+                    assert_eq!(folder.parent(), Some(dir.as_path()), "{candidate:?}");
+                    assert!(
+                        MEDIA_FOLDERS.iter().any(|name| folder.ends_with(name)),
+                        "{candidate:?}"
+                    );
+                    let relative = candidate.strip_prefix(folder).unwrap();
                     assert_eq!(relative.components().count(), 1);
                     // Enforce Windows safety even when these tests run on Unix.
                     let filename = relative.to_str().unwrap();
@@ -28679,6 +28774,95 @@ mod receipt_tests {
         }
         assert_eq!(std::fs::read(dir.join("other.webp")).unwrap(), b"else");
         assert!(!dir.join(".sharing.part").exists());
+    }
+
+    /// Files an older version left directly in the cache move into the folder
+    /// of their kind, and what shows them follows; what is not a finished file
+    /// of the cache stays.
+    #[tokio::test]
+    async fn an_unsorted_cache_moves_into_folders_and_the_archive_follows() {
+        use crate::model::{Media, MediaState};
+        let (mut worker, _events, _inbox, _wa) = receipt_tests::worker();
+        let elsewhere = tempfile::tempdir().expect("temp");
+        let cache = worker.dirs.media_cache_dir();
+        std::fs::create_dir_all(cache.join("edited")).expect("cache");
+        let files = [
+            ("photo.jpg", "Images"),
+            ("clip.mp4", "Videos"),
+            ("voice.ogg", "Audio"),
+            ("sticker.webp", "Stickers"),
+            ("animated.was", "Stickers"),
+            ("paper.pdf", "Documents"),
+            ("bare", "Documents"),
+        ];
+        let kept = elsewhere.path().join("kept.jpg");
+        let picture = |path: &Path| Content::Image {
+            motion: None,
+            media: Media {
+                mime: "image/jpeg".into(),
+                size: 4,
+                width: None,
+                height: None,
+                album: None,
+                path: Some(path.to_owned()),
+                state: MediaState::Idle,
+            },
+            caption: None,
+        };
+        std::fs::write(&kept, b"kept").expect("file");
+        let mut row = incoming("kept", 100);
+        row.content = picture(&kept);
+        worker.store_message(row, None, None);
+        for (name, _) in files {
+            std::fs::write(cache.join(name), name).expect("file");
+            let mut row = incoming(name, 100);
+            row.content = picture(&cache.join(name));
+            worker.store_message(row, None, None);
+        }
+        worker
+            .archive
+            .put_motion_path(PEER, "photo.jpg", Some(&cache.join("clip.mp4")))
+            .expect("motion");
+        worker
+            .archive
+            .put_status(&crate::model::StatusUpdate {
+                id: "status".into(),
+                sender: PEER.into(),
+                sender_name: None,
+                timestamp: 100,
+                from_me: false,
+                content: picture(&cache.join("photo.jpg")),
+                background: None,
+                viewed: false,
+                download_failed: false,
+            })
+            .expect("status");
+        std::fs::write(cache.join(".photo.jpg.0.part"), b"half").expect("staging");
+        std::fs::write(cache.join("edited").join("mine.jpg"), b"edit").expect("edited");
+
+        // Twice: a launch after the move, or after one cut short, is alike.
+        for _ in 0..2 {
+            sort_media_files(&cache).expect("sorted");
+            worker.relocate_media();
+            for (name, folder) in files {
+                let path = cache.join(folder).join(name);
+                assert_eq!(std::fs::read(&path).expect("moved"), name.as_bytes());
+                assert!(!cache.join(name).exists(), "{name} moved, not copied");
+                let row = worker.archive.message(PEER, name).unwrap().unwrap();
+                assert_eq!(row.content.media().unwrap().path.as_ref(), Some(&path));
+            }
+            let motions = worker.archive.motion_paths().unwrap();
+            assert_eq!(motions[0].2, cache.join("Videos").join("clip.mp4"));
+            let status = worker.archive.status("status").unwrap().unwrap();
+            assert_eq!(
+                status.content.media().unwrap().path,
+                Some(cache.join("Images").join("photo.jpg"))
+            );
+            let row = worker.archive.message(PEER, "kept").unwrap().unwrap();
+            assert_eq!(row.content.media().unwrap().path.as_ref(), Some(&kept));
+        }
+        assert!(cache.join(".photo.jpg.0.part").exists());
+        assert!(cache.join("edited").join("mine.jpg").exists());
     }
 
     /// After the cache is emptied, the archive forgets the files that went,
