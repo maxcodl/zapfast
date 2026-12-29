@@ -200,8 +200,12 @@ impl Downloadable for FavoriteDownload {
         self.action.file_enc_sha256.as_deref()
     }
 
+    /// The phone may list a favorite under the SHA-256 of a file that differs
+    /// from the one it uploads. The key and the encrypted file's SHA-256 then
+    /// prove what arrives; only a file without them is checked by its name.
     fn file_sha256(&self) -> Option<&[u8]> {
-        Some(&self.file_sha256)
+        let proven = self.media_key().is_some() && self.file_enc_sha256().is_some();
+        (!proven).then_some(self.file_sha256.as_slice())
     }
 
     fn file_length(&self) -> Option<u64> {
@@ -638,7 +642,13 @@ impl Worker {
                 return;
             }
         };
-        let hash = super::super::sticker_store::content_hash(&bytes);
+        // Its name is the hash the phone knows it by, which its bytes may not
+        // have.
+        let hash = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .filter(|stem| digest_of_hash(stem).is_some())
+            .unwrap_or_else(|| super::super::sticker_store::content_hash(&bytes));
         if let Err(error) = std::fs::remove_file(path) {
             self.favorite_removal_failed(&error.to_string());
             return;
@@ -1342,8 +1352,8 @@ impl Worker {
             })
     }
 
-    /// Keeps a fetched favorite only when it is the sticker the phone named and
-    /// is still wanted, publishing it under its final name.
+    /// Keeps a fetched favorite only when it is still wanted, publishing it
+    /// under the hash the phone named it by.
     pub(super) fn favorite_fetched(
         &mut self,
         hash: &str,
@@ -1359,13 +1369,8 @@ impl Worker {
             return;
         };
         match result {
-            Ok(path) => {
-                let matches = std::fs::read(&path)
-                    .is_ok_and(|bytes| super::super::sticker_store::content_hash(&bytes) == hash);
-                if !matches {
-                    log::warn!("a favorite sticker did not match its hash");
-                    return;
-                }
+            // Verified as it downloaded.
+            Ok(_) => {
                 // The phone may have removed it while it downloaded.
                 if !self.is_favorite(hash) {
                     log::info!("a removed favorite sticker is not kept");
@@ -4486,6 +4491,40 @@ mod tests {
             classify(&message),
             Some(Content::Sticker { audio: None, .. })
         ));
+    }
+
+    /// A phone may name a favorite by the hash of a file other than the one it
+    /// uploads. Its key and encrypted hash prove the download, and the phone's
+    /// name stays with it, also when it is removed here.
+    #[test]
+    fn a_favorite_named_by_another_files_hash_is_kept_and_removed() {
+        let (mut worker, _root, _events, _commands) = sticker_worker();
+        let update = phone_favorite(&sticker_bytes("on the phone"), true, now_millis());
+        let hash = hash_of_filehash(&update.filehash).expect("hash");
+        let mut action = (*update.action).clone();
+        action.media_key = Some(vec![1; 32]);
+        action.file_enc_sha256 = Some(vec![2; 32]);
+        let mut download = FavoriteDownload {
+            action,
+            file_sha256: digest_of_hash(&hash).expect("digest"),
+        };
+        assert_eq!(download.file_sha256(), None, "proven by its key");
+        download.action.file_enc_sha256 = None;
+        assert!(download.file_sha256().is_some(), "nothing else proves it");
+
+        worker.favorite_sticker_update(&update);
+        let staging = fetching(&mut worker, &hash);
+        let uploaded = sticker_bytes("as uploaded");
+        std::fs::write(&staging, &uploaded).expect("writes");
+        let session = worker.star_session;
+        worker.favorite_fetched(&hash, session, Ok(staging));
+        let saved = worker.dirs.saved_sticker_dir().join(format!("{hash}.webp"));
+        assert_eq!(std::fs::read(&saved).ok(), Some(uploaded));
+
+        worker.unfavorite_sticker(&saved);
+        assert!(!saved.exists());
+        let known = worker.archive.favorite_sticker(&hash).expect("reads");
+        assert!(!known.expect("the phone's own entry").favorite);
     }
 
     /// The filehash is the plaintext SHA-256, which a sticker the phone holds
