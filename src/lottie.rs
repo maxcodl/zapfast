@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use egui::ColorImage;
 use rasterlottie::{Animation, RenderConfig, Renderer, Rgba8};
+use serde_json::Value;
 
 const MAX_ARCHIVE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_JSON_BYTES: u64 = 2 * 1024 * 1024;
@@ -52,14 +53,34 @@ fn animation_json(path: &Path) -> Option<String> {
     String::from_utf8(data).ok()
 }
 
+/// Writes the flag of a position whose axes move apart (`"s": true`) as the
+/// number rasterlottie reads. It takes any other for a scripted position and
+/// refuses the whole animation, as it did WhatsApp's own turtle stickers.
+fn number_split_flags(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            if fields.contains_key("x")
+                && let Some(flag) = fields.get_mut("s")
+                && *flag == Value::Bool(true)
+            {
+                *flag = Value::from(1);
+            }
+            fields.values_mut().for_each(number_split_flags);
+        }
+        Value::Array(items) => items.iter_mut().for_each(number_split_flags),
+        _ => {}
+    }
+}
+
 /// Rasterize at most `requested` frames. One requested frame is the poster;
 /// the shared animation cache only requests the rest during actual playback.
 pub(crate) fn decode(path: &Path, requested: usize) -> Option<Vec<(ColorImage, Duration)>> {
     if requested == 0 {
         return None;
     }
-    let json = animation_json(path)?;
-    let animation = Animation::from_json_str(&json).ok()?;
+    let mut json = serde_json::from_str(&animation_json(path)?).ok()?;
+    number_split_flags(&mut json);
+    let animation = Animation::from_json_str(&json.to_string()).ok()?;
     if animation.width == 0
         || animation.height == 0
         || animation.width > MAX_CANVAS_SIDE
@@ -134,6 +155,35 @@ mod tests {
                 .iter()
                 .all(|(_, delay)| *delay >= Duration::from_millis(20))
         );
+    }
+
+    #[test]
+    fn draws_a_layer_whose_axes_move_apart() {
+        let axis = |from: u8, to: u8| {
+            let ease = r#""i":{"x":[0.6],"y":[1]},"o":{"x":[0.3],"y":[0]}"#;
+            format!(r#"{{"a":1,"k":[{{{ease},"t":0,"s":[{from}]}},{{"t":29,"s":[{to}]}}]}}"#)
+        };
+        let json = format!(
+            r#"{{"v":"5.12.1","fr":30,"ip":0,"op":30,"w":64,"h":64,"layers":[{{
+                "ty":4,"ind":1,"ip":0,"op":30,"st":0,
+                "shapes":[{{"ty":"rc","p":{{"a":0,"k":[0,0]}},"s":{{"a":0,"k":[8,8]}},"r":{{"a":0,"k":0}}}},
+                    {{"ty":"fl","c":{{"a":0,"k":[1,0,0,1]}},"o":{{"a":0,"k":100}}}}],
+                "ks":{{"p":{{"s":true,"x":{},"y":{}}}}}}}]}}"#,
+            axis(4, 52),
+            axis(4, 40),
+        );
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("sticker.was");
+        archive(&path, &json);
+        let frames = decode(&path, 150).expect("frames");
+        let corner = |image: &ColorImage| {
+            let at = image.pixels().iter().position(|pixel| pixel.a() > 0);
+            at.map(|at| (at % image.width(), at / image.width()))
+        };
+        let (first, last) = (&frames[0].0, &frames[frames.len() - 1].0);
+        let (first, last) = (corner(first).expect("shown"), corner(last).expect("shown"));
+        assert!(last.0 > first.0 + 20, "{first:?} to {last:?}");
+        assert!(last.1 > first.1 + 20, "{first:?} to {last:?}");
     }
 
     #[test]
