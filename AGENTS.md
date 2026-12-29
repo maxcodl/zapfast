@@ -212,6 +212,8 @@ protocol. These notes are for coding agents and new contributors.
   `src/call_tones.rs` synthesises the ETSI ringback (while `Ringing`) and
   the incoming ringtone (while the call's notification may sound) on the
   default output, and only tracks them in tests and demos;
+  `src/keep_awake.rs` keeps the computer from sleeping while the call is up,
+  and the screen on while there is video (`App::call_awake`), the same way;
   `src/call_audio.rs` bridges the engine's 16 kHz frames to a
   fastframe-audio microphone and a speaker output of the call's own behind
   stable channels, so a device change rebinds a stream instead of the call;
@@ -708,7 +710,9 @@ protocol. These notes are for coding agents and new contributors.
   stays macOS-only, and headers beside the rail measure their own room),
   and `ui::caption_room(ctx, rect, min_content)` gives any header reaching
   a top corner its room beside the buttons or under them
-  (`Footprint::reserve`). Every pane's top drags the window
+  (`Footprint::reserve`). In a mirrored interface
+  `fastframe_titlebar::set_mirrored` moves the drawn buttons to the opposite
+  ends, so they stay opposite the rail. Every pane's top drags the window
   (`ui::caption_drag` where macOS has no drag). Mica is unaffected: the crate
   leaves the frame alone. Layout tests preview the room per context with
   `theme::preview_titlebar`, never `set_enabled`, which is process-wide;

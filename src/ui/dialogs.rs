@@ -58,7 +58,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmDeleteChat(_) | Dialog::JoinGroup | Dialog::ConfirmStartOver => {
                     380.0
                 }
-                Dialog::ConfirmClearChat(_) => 380.0,
+                Dialog::ConfirmClearChat(_) | Dialog::ConfirmRemoveContact(_) => 380.0,
                 Dialog::ChatTheme(_) => 420.0,
                 Dialog::ExportChat { .. } => {
                     380.0_f32.min((ui.ctx().content_rect().width() - 48.0).max(180.0))
@@ -133,6 +133,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 Dialog::ConfirmDeleteChat(id) => confirm_delete_chat(app, ui, &id),
                 Dialog::ConfirmClearChat(id) => confirm_clear_chat(app, ui, &id),
                 Dialog::ChatTheme(id) => chat_theme(app, ui, &id),
+                Dialog::ConfirmRemoveContact(id) => confirm_remove_contact(app, ui, &id),
                 Dialog::ExportChat {
                     chat,
                     include_media,
@@ -414,8 +415,7 @@ fn unlock_locked_chats(app: &mut App, ui: &mut egui::Ui) {
     let local_code_hint = crate::i18n::gettext(app.locale, "Local code");
     let entry = ui
         .add(
-            egui::TextEdit::singleline(&mut app.chat_lock_entry)
-                .align(egui::Align2::LEFT_CENTER)
+            super::widgets::one_line(&mut app.chat_lock_entry)
                 .id(entry_id)
                 .password(true)
                 .bidi_hint_text(ui, &*local_code_hint, egui::FontSelection::Default)
@@ -428,8 +428,7 @@ fn unlock_locked_chats(app: &mut App, ui: &mut egui::Ui) {
     if setup {
         let confirm_code_hint = crate::i18n::gettext(app.locale, "Confirm code");
         ui.add(
-            egui::TextEdit::singleline(&mut app.chat_lock_confirm)
-                .align(egui::Align2::LEFT_CENTER)
+            super::widgets::one_line(&mut app.chat_lock_confirm)
                 .id(confirm_id)
                 .password(true)
                 .bidi_hint_text(ui, &*confirm_code_hint, egui::FontSelection::Default)
@@ -1545,11 +1544,12 @@ fn confirm_clear_chat(app: &mut App, ui: &mut egui::Ui, id: &str) {
         "This clears every message in your chat with {name}, including downloaded media, on this computer and on your phone. The chat itself stays. It cannot be undone.",
     )
     .replace("{name}", &name);
+    let starred = crate::i18n::gettext(locale, "Starred messages are kept.");
     confirm_destructive(
         app,
         ui,
         &crate::i18n::gettext(locale, "Clear chat?"),
-        &[&body],
+        &[&body, &starred],
         &crate::i18n::gettext(locale, "Clear chat"),
         [Action::ClearChat(id.to_owned())],
     );
@@ -1835,8 +1835,7 @@ fn sticker_maker(app: &mut App, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             let hint = crate::i18n::gettext(locale, "Emojis that describe it, like 😂 or ❤️");
             ui.add(
-                egui::TextEdit::singleline(&mut draft.emojis)
-                    .align(egui::Align2::LEFT_CENTER)
+                super::widgets::one_line(&mut draft.emojis)
                     .id(egui::Id::unique("sticker-maker-emojis"))
                     .bidi_hint_text(
                         ui,
@@ -2109,6 +2108,26 @@ pub(super) fn confirm_destructive(
             }
         });
     });
+}
+
+/// Asks before deleting a saved contact, which also leaves the phone.
+fn confirm_remove_contact(app: &mut App, ui: &mut egui::Ui, id: &str) {
+    let locale = app.locale;
+    let heading = crate::i18n::gettext(locale, "Delete contact?");
+    let body = crate::i18n::gettext(
+        locale,
+        "{name} is removed from your contacts here and on your phone. The chat stays.",
+    )
+    .replace("{name}", &app.chat_title_of(id));
+    let button = crate::i18n::gettext(locale, "Delete");
+    confirm_destructive(
+        app,
+        ui,
+        &heading,
+        &[&body],
+        &button,
+        [Action::RemoveContact(id.to_owned())],
+    );
 }
 
 /// Asks before revoking a group's invite link: everyone holding the old
@@ -2386,8 +2405,7 @@ fn pair_with_phone(app: &mut App, ui: &mut egui::Ui) {
                 );
                 theme::text(ui, "+", theme::semibold(16.0), palette.secondary);
                 let response = ui.add(
-                    egui::TextEdit::singleline(&mut app.pair_phone)
-                        .align(egui::Align2::LEFT_CENTER)
+                    super::widgets::one_line(&mut app.pair_phone)
                         .id(id)
                         .bidi_hint_text(
                             ui,
@@ -2485,8 +2503,7 @@ fn new_contact(app: &mut App, ui: &mut egui::Ui) {
     };
     macro_rules! edit {
         ($ui:expr, $buffer:expr, $salt:literal, $hint:expr, $width:expr) => {
-            egui::TextEdit::singleline($buffer)
-                .align(egui::Align2::LEFT_CENTER)
+            super::widgets::one_line($buffer)
                 .id(egui::Id::unique($salt))
                 .bidi_hint_text(
                     $ui,

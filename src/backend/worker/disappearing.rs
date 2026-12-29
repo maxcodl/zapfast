@@ -972,7 +972,7 @@ mod tests {
             .notification_id("notice-1".to_owned())
             .participant(admin.parse().unwrap())
             .timestamp(whatsapp_rust::wacore::time::from_secs(200).unwrap())
-            .is_lid_addressing_mode(false)
+            .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
             .action(Box::new(
                 GroupNotificationAction::ephemeral()
                     .expiration(86_400)
@@ -1106,7 +1106,7 @@ mod tests {
             .participant(lid.parse().unwrap())
             .participant_pn(phone.parse().unwrap())
             .timestamp(whatsapp_rust::wacore::time::from_secs(200).unwrap())
-            .is_lid_addressing_mode(false)
+            .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
             .action(Box::new(
                 GroupNotificationAction::ephemeral()
                     .expiration(86_400)
@@ -1244,7 +1244,7 @@ mod tests {
         let update = wa_events::GroupUpdate::builder()
             .group_jid(group.parse().unwrap())
             .timestamp(whatsapp_rust::wacore::time::from_secs(150).unwrap())
-            .is_lid_addressing_mode(false)
+            .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
             .action(Box::new(
                 GroupNotificationAction::ephemeral()
                     .expiration(604_800)
@@ -1313,7 +1313,7 @@ mod tests {
             .group_jid(chat.parse().unwrap())
             .notification_id("notice-1".to_owned())
             .timestamp(whatsapp_rust::wacore::time::from_secs(200).unwrap())
-            .is_lid_addressing_mode(false)
+            .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
             .action(Box::new(
                 GroupNotificationAction::ephemeral()
                     .expiration(86_400)
@@ -1351,7 +1351,7 @@ mod tests {
         let update = wa_events::GroupUpdate::builder()
             .group_jid(group.parse().unwrap())
             .timestamp(whatsapp_rust::wacore::time::from_secs(150).unwrap())
-            .is_lid_addressing_mode(false)
+            .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
             .action(Box::new(
                 GroupNotificationAction::ephemeral().expiration(0).build(),
             ))
@@ -1394,7 +1394,7 @@ mod tests {
         let update = wa_events::GroupUpdate::builder()
             .group_jid(group.parse().unwrap())
             .timestamp(whatsapp_rust::wacore::time::from_secs(200).unwrap())
-            .is_lid_addressing_mode(false)
+            .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
             .action(Box::new(
                 GroupNotificationAction::ephemeral()
                     .expiration(86_400)
@@ -1425,7 +1425,7 @@ mod tests {
                 .notification_id("notice-1".to_owned())
                 .participant(admin.parse().unwrap())
                 .timestamp(whatsapp_rust::wacore::time::from_secs(200).unwrap())
-                .is_lid_addressing_mode(false)
+                .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
                 .action(Box::new(
                     GroupNotificationAction::ephemeral()
                         .expiration(expiration)
@@ -1476,7 +1476,7 @@ mod tests {
                 .group_jid(group.parse().unwrap())
                 .maybe_notification_id(id.map(str::to_owned))
                 .timestamp(whatsapp_rust::wacore::time::from_secs(at).unwrap())
-                .is_lid_addressing_mode(false)
+                .addressing_mode(whatsapp_rust::types::message::AddressingMode::Pn)
                 .action(Box::new(
                     GroupNotificationAction::ephemeral()
                         .expiration(expiration)

@@ -19,6 +19,20 @@ const VERSION: &str = match option_env!("ZAPFAST_RELEASE") {
     _ => env!("CARGO_PKG_VERSION"),
 };
 
+/// How the last check for a newer release went. A release it found is
+/// `App::update`, which outlives later checks.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum CheckState {
+    /// No check has finished since ZapFast started.
+    #[default]
+    Unchecked,
+    Checking,
+    /// GitHub answered.
+    Checked,
+    /// GitHub could not be asked, and why.
+    Failed(String),
+}
+
 /// This fork's releases and the names its installations have had.
 pub const CONFIG: UpdateConfig = UpdateConfig {
     // Cask and bundle names from before the rename. This also accepts

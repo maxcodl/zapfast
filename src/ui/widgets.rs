@@ -805,6 +805,23 @@ pub fn unread_indicator(
     }
 }
 
+/// [`unread_indicator`] with its right end at `at`, however wide the count is.
+pub fn unread_indicator_right(
+    ui: &Ui,
+    palette: &Palette,
+    id: egui::Id,
+    at: egui::Pos2,
+    count: u32,
+    marked: bool,
+    muted: bool,
+) -> f32 {
+    let round = if count > 0 { BADGE } else { 10.0 };
+    let at = at - vec2(round / 2.0, 0.0);
+    let width = unread_indicator(ui, palette, id, at, count, marked, muted);
+    // The dot answers with a badge's room, which it does not fill.
+    if count > 0 { width } else { width.min(round) }
+}
+
 /// Moves the scroll area `id` to `offset` the next time it is shown, where
 /// it takes [`take_scroll_offset`]. egui keeps the offset inside
 /// `scroll_area::State` and sets it only through the area's builder.
@@ -983,6 +1000,39 @@ pub fn menu_item_response(
 ) -> egui::Response {
     menu_item_named(ui, palette, icon, label, label, enabled)
 }
+
+/// A greyed row that says why at its end, in a word or two.
+pub fn menu_item_off(ui: &mut Ui, palette: &Palette, icon: Icon, label: &str, reason: &str) {
+    let accessible = format!("{label}, {reason}");
+    let rect = menu_item_named(ui, palette, Some(icon), label, &accessible, false).rect;
+    let rtl = super::mirror::rtl(ui.ctx());
+    super::mirror::mirrored(ui, rtl, |ui| {
+        let job = egui::text::LayoutJob::simple_singleline(
+            reason.to_owned(),
+            theme::regular(MENU_REASON_SIZE),
+            palette.dim,
+        );
+        let galley = crate::bidi::layout_job(ui, job);
+        let at = pos2(
+            rect.right() - 10.0 - galley.size().x,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        ui.painter().galley(at, galley, palette.dim);
+    });
+}
+
+/// Width a [`menu_item_off`] row needs.
+pub fn menu_off_width(ui: &Ui, label: &str, reason: &str) -> f32 {
+    let reason = ui.painter().bidi_layout_no_wrap(
+        reason.to_owned(),
+        theme::regular(MENU_REASON_SIZE),
+        Color32::PLACEHOLDER,
+    );
+    menu_width(ui, &[label], true) + 16.0 + reason.size().x
+}
+
+/// Size of the reason at the end of a greyed menu row.
+const MENU_REASON_SIZE: f32 = 12.0;
 
 /// As [`menu_item_response`], with a screen reader name that differs from the
 /// visible `label`, for a row whose unavailability needs explaining.
@@ -1334,6 +1384,13 @@ pub fn ink_middle(galley: &egui::Galley) -> Option<f32> {
         .then(|| row.pos.y + (top + bottom) / 2.0)
 }
 
+/// A one-line text field with its text in the middle of its height. egui's
+/// own style starts every field's text at the top, and a field is at least a
+/// button tall. A field that aligns its text itself keeps `Align::Center`.
+pub fn one_line(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text).align(egui::Align2::LEFT_CENTER)
+}
+
 /// Where a search field's text was laid out last frame, for layout tests.
 pub fn search_galley_id(field: egui::Id) -> egui::Id {
     field.with("galley")
@@ -1681,7 +1738,12 @@ pub fn paint_vertical_gradient(ui: &Ui, rect: Rect, top: Color32, bottom: Color3
 /// The hover or selection behind a chat-list row: a rounded card inset from
 /// the list's edges rather than a full-width band.
 pub fn row_highlight(ui: &Ui, palette: &Palette, rect: Rect, color: Color32) {
-    highlight_card(ui, palette, rect.shrink2(vec2(8.0, 2.0)), color);
+    highlight_card(ui, palette, row_card(rect), color);
+}
+
+/// Where in a chat-list row [`row_highlight`] paints its card.
+pub fn row_card(row: Rect) -> Rect {
+    row.shrink2(vec2(8.0, 2.0))
 }
 
 /// A soft light under the pointer on the hovered row's card. egui draws a
@@ -2947,7 +3009,7 @@ mod tests {
     /// the left has no room for it, it opens to the right after all.
     #[test]
     fn a_submenu_opens_where_the_interface_reads_to() {
-        let items = ["24 hours", "7 days", "30 days"];
+        let items = ["24 hours", "7 days", "Always"];
         let row = pos2(600.0, 60.0);
         // The menu starts 40 points left of that point and is 200 wide.
         let menu = row.x - 40.0..=row.x + 160.0;
@@ -3779,5 +3841,46 @@ mod tests {
             unread,
             ("Unread, 3 unread chats".to_owned(), Some(Toggled::False))
         );
+    }
+
+    /// The unread count, however many digits it has, and the dot of a chat
+    /// marked unread end where they are told to.
+    #[test]
+    fn unread_badges_end_flush_with_the_right_edge() {
+        let palette = crate::theme::Palette::dark();
+        let right = 240.0;
+        let paint = |count: u32| {
+            let ctx = egui::Context::default();
+            let mut width = 0.0;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let at = pos2(right, 40.0);
+                width = unread_indicator_right(
+                    ui,
+                    &palette,
+                    egui::Id::unique("badge"),
+                    at,
+                    count,
+                    true,
+                    false,
+                );
+            });
+            output.textures_delta.clear();
+            let badge = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(pill) if pill.fill == palette.accent => Some(pill.rect),
+                    egui::Shape::Circle(dot) if dot.fill == palette.accent => Some(
+                        Rect::from_center_size(dot.center, Vec2::splat(dot.radius * 2.0)),
+                    ),
+                    _ => None,
+                })
+                .expect("a badge");
+            assert!((badge.right() - right).abs() < 0.01, "{count}: {badge:?}");
+            assert!((badge.width() - width).abs() < 0.01, "{count}: {badge:?}");
+            width
+        };
+        let widths = [0, 3, 14, 150].map(paint);
+        assert!(widths.is_sorted() && widths[3] > widths[1], "{widths:?}");
     }
 }

@@ -891,6 +891,10 @@ pub struct ChatLink {
 /// list can be told apart from a cut one.
 pub const MEDIA_LIST_LIMIT: usize = 500;
 
+/// How many matches the in-chat search lists at first, and how many more each
+/// **Show older matches** adds.
+pub const CHAT_SEARCH_PAGE: usize = 80;
+
 /// What the info panel lists for one chat: its pictures and videos, its
 /// documents, and the web links in its text, each newest first.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1956,6 +1960,31 @@ impl Content {
         }
     }
 
+    /// The text body or media caption that can be edited after sending.
+    ///
+    /// WhatsApp allows editing text messages and captions already present on
+    /// photos, ordinary videos (not round video notes), and documents. Media
+    /// sent without a caption cannot gain one.
+    pub fn editable_text(&self) -> Option<&str> {
+        match self {
+            Self::Text { text, .. } => Some(text.as_str()),
+            Self::Image {
+                caption: Some(text),
+                ..
+            }
+            | Self::Video {
+                caption: Some(text),
+                note: false,
+                ..
+            }
+            | Self::Document {
+                caption: Some(text),
+                ..
+            } if !text.is_empty() => Some(text.as_str()),
+            _ => None,
+        }
+    }
+
     /// Keeps the sound file `old`, another copy of this audio sticker,
     /// downloaded where this copy has none.
     fn keep_sticker_audio(&mut self, old: &Content) {
@@ -2027,6 +2056,30 @@ impl Content {
             if new.album.is_none() {
                 new.album.clone_from(&old.album);
             }
+        }
+    }
+
+    /// Replaces the editable text or caption in place, keeping any attachment.
+    /// Returns `false` when this content cannot be edited.
+    pub fn set_edited_text(&mut self, edited: String) -> bool {
+        match self {
+            Self::Text { .. } => {
+                *self = Self::text(edited);
+                true
+            }
+            Self::Image { caption, .. }
+            | Self::Video {
+                caption,
+                note: false,
+                ..
+            }
+            | Self::Document { caption, .. }
+                if caption.as_deref().is_some_and(|text| !text.is_empty()) =>
+            {
+                *caption = Some(edited);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -2313,6 +2366,9 @@ fn disappearing_summary(locale: crate::i18n::Locale, seconds: u32) -> String {
     crate::util::disappearing_line(locale, Some(seconds))
         .unwrap_or_else(|| crate::i18n::gettext(locale, "Disappearing messages").into_owned())
 }
+
+/// The kind a placeholder is filed as while its message could not be opened.
+pub const WAITING_FOR_MESSAGE: &str = "Waiting for this message. Open WhatsApp on your phone";
 
 /// What stands in for a message this device could not open, said in `locale`.
 /// The worker files the kind as a word, or a placeholder as its whole
@@ -3651,6 +3707,16 @@ pub enum InfoView {
 pub struct InfoPanel {
     pub chat: ChatId,
     pub view: InfoView,
+    /// Set while the panel shows a member opened from a group's members list,
+    /// so Back returns there; `None` when there is no list to return to.
+    pub back_to: Option<MembersReturn>,
+}
+
+/// The members list a member's info was opened from, as the reader left it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MembersReturn {
+    pub group: ChatId,
+    pub search: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3686,6 +3752,8 @@ pub enum Dialog {
     },
     /// Manages the local labels.
     Labels,
+    /// Confirms deleting a saved contact. The chat stays.
+    ConfirmRemoveContact(ChatId),
     /// Confirms deleting a chat, which cannot be undone.
     ConfirmDeleteChat(ChatId),
     /// Picks one chat's background and bubble colours.
@@ -3934,19 +4002,20 @@ pub enum PinDuration {
     Hours24,
     #[default]
     Days7,
-    Days30,
+    /// Until someone unpins it.
+    Always,
 }
 
 impl PinDuration {
     /// Choices in the order WhatsApp presents them.
-    pub const ALL: [Self; 3] = [Self::Hours24, Self::Days7, Self::Days30];
+    pub const ALL: [Self; 3] = [Self::Hours24, Self::Days7, Self::Always];
 
-    /// Length in seconds, matching `whatsapp_rust::send::PinDuration`.
-    pub const fn secs(self) -> i64 {
+    /// When a pin made at `at` ends, in Unix seconds.
+    pub const fn expires_at(self, at: i64) -> i64 {
         match self {
-            Self::Hours24 => 86_400,
-            Self::Days7 => 604_800,
-            Self::Days30 => 2_592_000,
+            Self::Hours24 => at.saturating_add(86_400),
+            Self::Days7 => at.saturating_add(604_800),
+            Self::Always => i64::MAX,
         }
     }
 }
@@ -4090,7 +4159,12 @@ pub enum Action {
     /// Opens the info panel beside the conversation for a chat or a group
     /// member, on its overview.
     OpenInfo(ChatId),
+    /// Opens a member's info from a row of the panel's members, so Back can
+    /// return to the Members page when the row was there.
+    OpenMember(ChatId),
     CloseInfo,
+    /// Returns from a member's info to the group's members list.
+    BackToMembers,
     /// Moves the open info panel between its overview and its media view.
     ShowInfo(InfoView),
     /// Asks the worker again for the panel's listing after it failed.
@@ -4101,6 +4175,8 @@ pub enum Action {
     CloseContactEdit,
     /// Replaces the query of the open chat's search.
     ChatSearch(String),
+    /// Lists the next page of older matches in the in-chat search.
+    MoreChatHits,
     /// Restricts the in-chat search to a local calendar day.
     SetChatSearchDay(Option<jiff::civil::Date>),
     CloseChat,
@@ -4526,12 +4602,16 @@ pub enum Action {
         name: String,
     },
     /// Saves a contact through WhatsApp contact sync. `first` is the short
-    /// display name and `last` completes the full name.
+    /// display name and `last` completes the full name. `to_phone` is the
+    /// editor's "Also save to your phone's contacts" box.
     SaveContact {
         id: String,
         first: String,
         last: String,
+        to_phone: bool,
     },
+    /// Deletes a saved contact, here and on the phone.
+    RemoveContact(String),
     /// Checks a number, optionally saves it, and opens its chat.
     /// `to_phone` is the dialog's "Save to phone" choice; `None` uses the
     /// last one.
@@ -4611,6 +4691,15 @@ pub enum Action {
     SelectCommunity(Option<ChatId>),
     /// Opens the Communities tab focused on a specific community.
     OpenCommunity(ChatId),
+    /// Pins or unpins a community at the top of the Communities tab (stored locally per account).
+    TogglePinCommunity(ChatId),
+    /// Moves a pinned community up or down within the pinned order.
+    MovePinnedCommunity {
+        community: ChatId,
+        up: bool,
+    },
+    /// Collapses or expands a community's subgroup list in the Communities tab.
+    ToggleCollapseCommunity(ChatId),
     /// Joins a subgroup inside a community.
     JoinCommunitySubgroup {
         community: ChatId,
@@ -4729,6 +4818,8 @@ pub enum Action {
     GoToReplied(String),
     /// Updates chat-list search text.
     Search(String),
+    /// Asks GitHub for a newer release now, whatever the setting says.
+    CheckForUpdates,
     ShowUpdate,
     CloseUpdate,
     DownloadUpdate,

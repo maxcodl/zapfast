@@ -1,10 +1,12 @@
 //! The left panel: the chat list.
 
-use egui::{Align, Frame, Key, Margin, Rect, Sense, Vec2, pos2, vec2};
+use egui::{Align, Frame, Key, Margin, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
 use crate::app::App;
 use crate::bidi::{PainterExt as _, ResponseExt as _};
-use crate::model::{Action, Chat, ChatActivity, ChatFilter, Contact, Dialog, Message, Page};
+use crate::model::{
+    Action, Chat, ChatActivity, ChatFilter, ChatId, Contact, Dialog, Message, Page,
+};
 use crate::theme::{self, Icon, Palette};
 
 use super::conversation;
@@ -2191,6 +2193,28 @@ fn person_row_ltr(
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Rings a chat's `card`, where its highlight is, while dragged files rest
+/// over its row, and opens the chat once they have rested there long enough,
+/// ready for the drop.
+fn spring_load(app: &mut App, ui: &egui::Ui, chat: &ChatId, row: Rect, card: (Rect, u8)) {
+    // Not the part of a row scrolled out of view, nor one under a dialog.
+    // What is unfinished in the open chat would end with it, so it stays open.
+    let reachable = ui.is_enabled()
+        && !app.chat_in_progress()
+        && app
+            .drop_pointer
+            .and_then(|pointer| ui.ctx().layer_id_at(pointer))
+            .is_none_or(|layer| layer == ui.layer_id());
+    if reachable && app.spring_load(ui.ctx(), chat, row.intersect(ui.clip_rect())) {
+        ui.painter().rect_stroke(
+            card.0,
+            card.1,
+            Stroke::new(2.0, app.palette.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
 /// A chat's row, mirrored when the interface reads right to left.
 fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
     let rtl = app.locale.rtl();
@@ -2401,6 +2425,8 @@ fn row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
         };
         preview.paint(ui, pos2(x, line_y), preview_color);
     }
+    let card = (widgets::row_card(response.rect), theme::RADIUS + 2);
+    spring_load(app, ui, &chat.id, response.rect, card);
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if let Some((area, prefix, full)) = full_preview {
         // The area answers the pointer where the line is seen.
@@ -2570,40 +2596,35 @@ fn paint_row_head(
     let name = widgets::line(ui, head.title, name_font, palette.text, name_width, 1);
     name.paint(ui, pos2(left, name_top), palette.text);
 
-    // Leave room for badges beside the latest-message preview.
+    // Leave room for badges beside the latest-message preview. The last one
+    // ends where the time above it does.
+    use row_layout::BADGE_GAP;
     let mut badge_right = right;
     let line_y = rect.top() + row_layout::LINE_TOP;
+    let badge_y = line_y + 8.0;
     if unread {
-        let width = widgets::unread_indicator(
+        let width = widgets::unread_indicator_right(
             ui,
             palette,
             head.count_id,
-            pos2(badge_right - 10.0, line_y + 8.0),
+            pos2(badge_right, badge_y),
             head.count,
             head.marked_unread,
             muted,
         );
-        badge_right -= width + 6.0;
+        badge_right -= width + BADGE_GAP;
     }
     if head.mention {
-        let width = widgets::mention_badge(ui, palette, pos2(badge_right - 10.0, line_y + 8.0));
-        badge_right -= width + 6.0;
+        let width = widgets::mention_badge(ui, palette, pos2(badge_right - 10.0, badge_y));
+        badge_right -= width + BADGE_GAP;
     }
     // The drawn part of each icon, not the room around it, ends where the
     // time above it does.
     if muted {
-        let icon_rect =
-            Rect::from_center_size(pos2(badge_right - 6.0, line_y + 8.0), Vec2::splat(15.0));
-        Icon::VolumeX
-            .image(palette.dim, 15.0)
-            .paint_at(ui, icon_rect);
-        badge_right -= 22.0;
+        badge_right = row_mark(ui, palette, Icon::VolumeX, 15.0, pos2(badge_right, badge_y));
     }
     if head.pinned {
-        let icon_rect =
-            Rect::from_center_size(pos2(badge_right - 4.0, line_y + 8.0), Vec2::splat(14.0));
-        Icon::Pin.image(palette.dim, 14.0).paint_at(ui, icon_rect);
-        badge_right -= 22.0;
+        badge_right = pin_mark(ui, palette, pos2(badge_right, badge_y));
     }
     let preview_color = if unread && !muted {
         palette.secondary
@@ -2616,6 +2637,20 @@ fn paint_row_head(
         badge_right,
         preview_color,
     }
+}
+
+/// Paints one of the small icons beside a row's badges with its right end at
+/// `at`, and returns where the badge left of it ends.
+fn row_mark(ui: &egui::Ui, palette: &Palette, icon: Icon, size: f32, at: egui::Pos2) -> f32 {
+    let rect = Rect::from_center_size(at - vec2(size / 2.0, 0.0), Vec2::splat(size));
+    icon.image(palette.dim, size).paint_at(ui, rect);
+    at.x - size - row_layout::BADGE_GAP
+}
+
+/// The pin on a pinned chat's row, and on a pinned community's: a
+/// [`row_mark`].
+pub(super) fn pin_mark(ui: &egui::Ui, palette: &Palette, at: egui::Pos2) -> f32 {
+    row_mark(ui, palette, Icon::Pin, 14.0, at)
 }
 
 /// A chat row's avatar, centred in the row's height.
@@ -2642,6 +2677,8 @@ pub(crate) mod row_layout {
     pub const TEXT_LEFT: f32 = 82.0;
     /// The room right of the time and the badges.
     pub const RIGHT_INSET: f32 = 20.0;
+    /// The room between two badges, and between the last one and the line.
+    pub const BADGE_GAP: f32 = 6.0;
     /// The top of the name, and of the line under it.
     pub const NAME_TOP: f32 = 14.0;
     pub const LINE_TOP: f32 = 38.0;
@@ -2688,7 +2725,11 @@ fn full_preview_tooltip(
     full: &str,
 ) {
     let hover = ui.interact(area, preview_id(chat), Sense::hover());
-    if egui::Popup::is_any_open(ui.ctx()) || ui.ctx().dragged_id().is_some() {
+    // Under dragged files it would cover the next chat they may be taken to.
+    if egui::Popup::is_any_open(ui.ctx())
+        || ui.ctx().dragged_id().is_some()
+        || app.drop_pointer.is_some()
+    {
         return;
     }
     egui::Tooltip::for_enabled(&hover)
@@ -2719,6 +2760,11 @@ const COMPACT_CELL: f32 = 52.0;
 const COMPACT_AVATAR: f32 = 36.0;
 /// Height of the fade over the rail's avatars where they scroll on.
 const COMPACT_FADE: f32 = 16.0;
+
+/// Where in an avatar's cell its hover plate is.
+fn compact_card(cell: Rect) -> Rect {
+    Rect::from_center_size(cell.center(), Vec2::splat(COMPACT_CELL - 4.0))
+}
 
 /// Where one avatar in the collapsed chat list was drawn.
 pub fn compact_chat_id(chat: &str) -> egui::Id {
@@ -2900,7 +2946,7 @@ fn compact_locked_entry(app: &mut App, ui: &mut egui::Ui) {
     if ui.is_rect_visible(rect) {
         if response.hovered() {
             ui.painter().rect_filled(
-                Rect::from_center_size(rect.center(), Vec2::splat(COMPACT_CELL - 4.0)),
+                compact_card(rect),
                 egui::CornerRadius::same(theme::RADIUS),
                 palette.surface_hover,
             );
@@ -2953,7 +2999,7 @@ fn compact_row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat, reveal: bool) 
     if ui.is_rect_visible(rect) {
         if response.hovered() {
             ui.painter().rect_filled(
-                Rect::from_center_size(rect.center(), Vec2::splat(COMPACT_CELL - 4.0)),
+                compact_card(rect),
                 egui::CornerRadius::same(theme::RADIUS),
                 palette.surface_hover,
             );
@@ -2999,6 +3045,8 @@ fn compact_row_ltr(app: &mut App, ui: &mut egui::Ui, chat: &Chat, reveal: bool) 
     }
     ui.ctx()
         .data_mut(|data| data.insert_temp(compact_chat_id(&chat.id), response.rect));
+    let card = (compact_card(response.rect), theme::RADIUS);
+    spring_load(app, ui, &chat.id, response.rect, card);
     let response = response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .bidi_hover_text(title);
