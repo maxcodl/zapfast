@@ -32179,6 +32179,57 @@ mod tests {
             .count();
         assert!(
             (1..15).contains(&registered),
+    /// A downloaded video shows its own first frame, alone, round or in an
+    /// album, rather than the few pixels of preview its message carries.
+    #[test]
+    fn a_downloaded_video_shows_a_sharp_frame_before_it_plays() {
+        let shows = |id: &str, note: bool, album: bool, downloaded: bool| {
+            let mut app = app();
+            media_album_sample(&mut app, true);
+            let chat = app.open_chat.clone().unwrap();
+            let rows = &mut app.conversations.get_mut(&chat).unwrap().messages;
+            if !album {
+                rows.truncate(1);
+            }
+            let row = rows.iter_mut().find(|row| row.id == id).unwrap();
+            let mut media = row.content.media().unwrap().clone();
+            (media.width, media.height) = (Some(320), Some(180));
+            if !album {
+                media.album = None;
+            }
+            media.path = downloaded.then(sample_video);
+            row.content = Content::Video {
+                caption: None,
+                media,
+                seconds: Some(3),
+                gif: false,
+                note,
+            };
+            let ctx = egui::Context::default();
+            app.attach(&ctx);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let shapes = frame_sized(&mut app, &ctx, 780.0, Vec::new());
+                let textures = ctx.tex_manager();
+                let sharp = shapes.iter().any(|clipped| {
+                    textures
+                        .read()
+                        .meta(clipped.shape.texture_id())
+                        .is_some_and(|meta| meta.name.contains("sample.mp4#0"))
+                });
+                // Without the file there is no frame to wait for.
+                if sharp || !downloaded || std::time::Instant::now() > deadline {
+                    return sharp;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        assert!(shows("album-2", false, true, true), "in an album");
+        assert!(shows("album-0", false, false, true), "on its own");
+        assert!(shows("album-0", true, false, true), "round");
+        assert!(!shows("album-2", false, true, false), "not downloaded");
+    }
+
             "only the rows on screen should register a poster, {registered} of 40 did"
         );
     }

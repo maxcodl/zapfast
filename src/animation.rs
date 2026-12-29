@@ -754,7 +754,7 @@ fn decode_mp4_from<R: std::io::Read + std::io::Seek>(
     limit: usize,
 ) -> Option<Decoded> {
     let mut mp4 = mp4::Mp4Reader::read_header(reader, size).ok()?;
-    let (track_id, timescale, shift, end, sps, pps, count) = {
+    let (track_id, timescale, shift, end, sps, pps, count, turns) = {
         let track = mp4
             .tracks()
             .values()
@@ -767,6 +767,7 @@ fn decode_mp4_from<R: std::io::Read + std::io::Seek>(
             track.sequence_parameter_set().ok()?.to_vec(),
             track.picture_parameter_set().ok()?.to_vec(),
             track.sample_count(),
+            crate::video::track_turns(track),
         )
     };
     let end = (end.as_nanos() * u128::from(timescale) / 1_000_000_000) as i64;
@@ -801,7 +802,7 @@ fn decode_mp4_from<R: std::io::Read + std::io::Seek>(
         let mut annex_b = Vec::with_capacity(sample.bytes.len() + 16);
         avcc_to_annex_b(&mut annex_b, &sample.bytes);
         if let Ok(Some(yuv)) = decoder.decode(&annex_b)
-            && let Some(image) = frame_of(&yuv)
+            && let Some(image) = frame_of(&yuv, turns)
         {
             images.push(image);
         }
@@ -812,7 +813,7 @@ fn decode_mp4_from<R: std::io::Read + std::io::Seek>(
                 truncated = true;
                 break;
             }
-            if let Some(image) = frame_of(yuv) {
+            if let Some(image) = frame_of(yuv, turns) {
                 images.push(image);
             }
         }
@@ -862,6 +863,11 @@ pub(crate) fn poster(bytes: &[u8]) -> Option<Poster> {
         .values()
         .find(|track| track.track_type().ok() == Some(mp4::TrackType::Video))?;
     let (width, height) = (u32::from(track.width()), u32::from(track.height()));
+    // As it is shown, like the picture.
+    let (width, height) = match crate::video::track_turns(track) {
+        1 | 3 => (height, width),
+        _ => (width, height),
+    };
     let seconds = mp4.duration().as_secs_f64().round() as u32;
     // A second in, within what a sixty-frame clip costs to decode.
     let frames = (track.frame_rate().round() as usize).clamp(1, 60);
@@ -954,8 +960,8 @@ fn enforce_budget(animations: &mut Animations, path: &Path, now: Instant) {
     }
 }
 
-/// Converts and scales one decoded frame.
-fn frame_of(yuv: &openh264::decoder::DecodedYUV<'_>) -> Option<ColorImage> {
+/// Converts one decoded frame, turned `turns` quarters clockwise, and scales it.
+fn frame_of(yuv: &openh264::decoder::DecodedYUV<'_>, turns: u8) -> Option<ColorImage> {
     use openh264::formats::YUVSource;
 
     let (width, height) = yuv.dimensions();
@@ -965,9 +971,16 @@ fn frame_of(yuv: &openh264::decoder::DecodedYUV<'_>) -> Option<ColorImage> {
     let mut rgba = vec![0u8; width * height * 4];
     yuv.write_rgba8(&mut rgba);
     let image = image::RgbaImage::from_raw(width as u32, height as u32, rgba)?;
-    let out_width = (width as u32).min(MAX_WIDTH);
-    let out_height = ((height as u64 * out_width as u64 / width as u64) as u32).max(1);
-    let scaled = if out_width == width as u32 {
+    let image = match turns {
+        1 => image::imageops::rotate90(&image),
+        2 => image::imageops::rotate180(&image),
+        3 => image::imageops::rotate270(&image),
+        _ => image,
+    };
+    let (width, height) = image.dimensions();
+    let out_width = width.min(MAX_WIDTH);
+    let out_height = ((u64::from(height) * u64::from(out_width) / u64::from(width)) as u32).max(1);
+    let scaled = if out_width == width {
         image
     } else {
         image::imageops::resize(
@@ -1426,6 +1439,30 @@ mod tests {
         let last = picture.get_pixel(picture.width() - 4, picture.height() / 2);
         assert_ne!(first, last);
         assert!(super::poster(b"not a video").is_none());
+    }
+
+    /// A phone held upright films sideways and says so in the track's matrix:
+    /// the still and the size sent with it are upright.
+    #[test]
+    fn a_turned_videos_still_is_upright() {
+        let mut bytes = include_bytes!("../tests/fixtures/video/sample.mp4").to_vec();
+        let flat = poster(&bytes).and_then(|poster| poster.picture).unwrap();
+        let track = bytes
+            .windows(4)
+            .position(|window| window == b"tkhd")
+            .expect("a track header");
+        assert_eq!(bytes[track + 4], 0, "a version 0 header");
+        // The matrix starts 44 bytes after the box's name.
+        for (index, value) in [0, 0x10000, 0, -0x10000, 0].into_iter().enumerate() {
+            let at = track + 44 + index * 4;
+            bytes[at..at + 4].copy_from_slice(&i32::to_be_bytes(value));
+        }
+        let turned = poster(&bytes).expect("an MP4");
+        assert_eq!((turned.width, turned.height), (180, 320));
+        let picture = turned.picture.expect("H.264 decodes in-process");
+        assert_eq!(picture.dimensions(), (180, 320));
+        // The left edge is on top after a turn clockwise.
+        assert_eq!(picture.get_pixel(90, 4), flat.get_pixel(4, 89));
     }
 
     /// Some encoders put the pixel aspect box before the decoder's

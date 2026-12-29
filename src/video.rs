@@ -1224,6 +1224,12 @@ impl Reorder {
     }
 }
 
+/// How many quarter turns clockwise `track` is shown with.
+pub(crate) fn track_turns(track: &mp4::Mp4Track) -> u8 {
+    let matrix = &track.trak.tkhd.matrix;
+    quarter_turns(matrix.a, matrix.b, matrix.c, matrix.d)
+}
+
 /// How many quarter turns clockwise a track's matrix rotates the picture.
 /// The matrix is `[a b; c d]` in 16.16 fixed point.
 fn quarter_turns(a: i32, b: i32, c: i32, d: i32) -> u8 {
@@ -1281,10 +1287,7 @@ fn decode(
                 .picture_parameter_set()
                 .map_err(|error| error.to_string())?
                 .to_vec(),
-            {
-                let matrix = &track.trak.tkhd.matrix;
-                quarter_turns(matrix.a, matrix.b, matrix.c, matrix.d)
-            },
+            track_turns(track),
         )
     };
     if frames.send(Delivery::Length(mp4.duration())).is_err() {

@@ -11350,6 +11350,13 @@ fn album_tile(
             footer_over_picture(ui, view, message, rect, starred, pinned, actions);
         }
     }
+        let still = matches!(message.content, Content::Video { .. })
+            .then(|| video_still(ui, media, rect))
+            .flatten();
+        if let Some(still) = &still {
+            let uv = wallpaper::cover_uv(still.resolution_vec2(), size);
+            paint_texture(ui, rect, still.id(), uv, radius);
+        }
     // A motion photo in an album keeps its own badge and clip.
     if let Content::Image {
         motion: Some(motion),
@@ -11384,7 +11391,8 @@ fn album_tile(
                     card: None,
                 },
                 crate::image_preview::OpenTarget::External => Action::OpenFile(path.clone()),
-            });
+            })
+            .filter(|_| still.is_none());
         } else if !matches!(media.state, MediaState::Downloading) {
             actions.push(Action::Download {
                 manual: true,
@@ -13755,6 +13763,15 @@ fn video(
             && let Some(path) = &media.path
         {
             actions.push(Action::OpenFile(path.clone()));
+/// A downloaded video's first frame, once decoded. The preview that comes
+/// with the message is a few dozen pixels wide and stands in until then.
+fn video_still(ui: &egui::Ui, media: &Media, rect: Rect) -> Option<egui::TextureHandle> {
+    match animation::frame(ui, media.path.as_deref()?, rect, false) {
+        animation::Frame::Ready(texture) => Some(texture),
+        _ => None,
+    }
+}
+
         }
         return size.x;
     }
@@ -13778,27 +13795,25 @@ fn video(
                     radius,
                 );
             }
-            None => match (thumbnail, &media.path) {
-                (Some(thumbnail), _) => {
+            None => match (video_still(ui, media, rect), thumbnail) {
+                (Some(still), _) => {
+                    ui.painter().rect_filled(rect, radius, Color32::BLACK);
+                    paint_texture(
+                        ui,
+                        fit_within(still.resolution_vec2(), rect),
+                        still.id(),
+                        Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                        radius,
+                    );
+                }
+                (None, Some(thumbnail)) => {
                     // Registering the poster decodes it, so it waits for the row to show.
                     let uri = thumbnail_uri(ui.ctx(), &message.chat, &message.id, thumbnail);
                     paint_cover(ui, uri, rect, radius);
                 }
-                (None, Some(path)) => {
+                (None, None) => {
                     ui.painter().rect_filled(rect, radius, Color32::BLACK);
-                    if let animation::Frame::Ready(texture) =
-                        animation::frame(ui, path, rect, false)
-                    {
-                        paint_texture(
-                            ui,
-                            fit_within(texture.resolution_vec2(), rect),
-                            texture.id(),
-                            Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                            radius,
-                        );
-                    }
                 }
-                (None, None) => {}
             },
         }
         let state = status.as_ref().map(|status| status.state);
@@ -14271,6 +14286,9 @@ fn video_note(
             theme::paint_icon(ui, icon, disc, 22.0, color);
         }
         // The time while it plays, otherwise its length.
+            if let Some(still) = video_still(ui, media, picture) {
+                return Some((still.id(), still.resolution_vec2()));
+            }
         let label = match &status {
             Some(status) => Some(crate::util::duration(status.position.as_secs() as u32)),
             None => seconds
