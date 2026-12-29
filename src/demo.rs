@@ -27508,6 +27508,82 @@ mod tests {
         );
     }
 
+    /// A quote clicked while the phone is still being asked for older
+    /// messages goes to its message at once when that is loaded, and the
+    /// page the phone then sends does not push it away.
+    #[test]
+    fn a_quote_jumps_while_the_phone_is_asked_for_older_messages() {
+        let root = tempfile::Builder::new()
+            .prefix("zapfast-demo-")
+            .tempdir()
+            .unwrap();
+        let (mut app, events) = App::headless(AppDirs::under(root.path()), Settings::default());
+        ROOTS.with(|roots| roots.borrow_mut().push(root));
+        populate(&mut app);
+        let ctx = egui::Context::default();
+        app.attach(&ctx);
+        let chat = sample_ids()[0].to_owned();
+        for row in &mut app.chats {
+            row.unread = 0;
+            row.unread_mention = None;
+        }
+        lengthen_chat(&mut app, &chat, 120, "asked");
+        let conversation = app.conversations.get_mut(&chat).unwrap();
+        conversation.complete = true;
+        conversation.phone_exhausted = false;
+        let target = conversation.messages[60].id.clone();
+        let oldest = conversation.messages[0].timestamp;
+        render(&mut app, &ctx);
+        assert!(app.fetch_older(&chat, true));
+        assert!(app.conversations[&chat].fetching_phone);
+        let (start, _) = scroll_metrics(&ctx, &chat);
+
+        app.actions
+            .push(crate::model::Action::ScrollTo(target.clone()));
+        settle_key_scroll(&mut app, &ctx);
+        let (jumped, _) = scroll_metrics(&ctx, &chat);
+        assert!(
+            jumped < start - 200.0,
+            "the list moved: {start} -> {jumped}"
+        );
+        assert_eq!(app.scroll_anchor, None, "the jump is done");
+        let rect_id = crate::ui::conversation::bubble_id(&chat, &target).with("rect");
+        let shown = |ctx: &egui::Context| {
+            ctx.data(|data| data.get_temp::<egui::Rect>(rect_id))
+                .expect("the replied message is on screen")
+        };
+        let before = shown(&ctx);
+
+        let page: Vec<Message> = (0..20)
+            .map(|n| {
+                message(
+                    &chat,
+                    &format!("page-{n}"),
+                    false,
+                    oldest - 2_000 + n,
+                    Content::text(format!("Row {} with some words", 500 + n)),
+                )
+            })
+            .collect();
+        events
+            .send(crate::backend::Event::Messages {
+                chat: chat.clone(),
+                messages: page,
+                older: true,
+                complete: true,
+            })
+            .unwrap();
+        settle_key_scroll(&mut app, &ctx);
+        assert_eq!(app.conversations[&chat].messages[0].id, "page-0");
+        let after = shown(&ctx);
+        assert!(
+            (after.top() - before.top()).abs() < 1.0,
+            "the replied message moved from {} to {}",
+            before.top(),
+            after.top()
+        );
+    }
+
     /// A chat long enough to scroll, open, whose contact is typing below its
     /// newest message, its message list focused from the keys, and the
     /// sender for the backend's events.

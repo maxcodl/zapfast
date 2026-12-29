@@ -4060,11 +4060,12 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32, entering:
             .selection
             .as_ref()
             .is_some_and(|(selected_chat, _)| *selected_chat == chat.id),
-        anchor: if conversation.loading_older || conversation.fetching_phone {
-            None
-        } else {
-            app.scroll_anchor.as_deref()
-        },
+        // A loaded message is gone to at once, also while older history is on
+        // its way: the phone may take half a minute to answer, or never do.
+        anchor: app
+            .scroll_anchor
+            .as_deref()
+            .filter(|anchor| conversation.message(anchor).is_some()),
         open_menu: app
             .open_message_menu
             .as_ref()
@@ -5417,8 +5418,10 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32, entering:
     // the day chip above it may come or go with the page without moving it;
     // a row skipped far from the view falls back to its row top, which its
     // space still places.
-    if app.scroll_anchor.is_some() {
+    if app.scroll_anchor.is_some() && !loading && !fetching {
         // A jump of the reader's own wins over holding the previous place.
+        // One made while older history is on its way keeps the hold, which
+        // then keeps the view at the jump's target when the page lands.
         conversation.keep_place = None;
     } else if let Some(id) = &keep_place {
         // The page landed once something came before the row that was first
