@@ -1912,6 +1912,13 @@ mod tests {
 
     #[test]
     fn the_whats_new_tour_reaches_every_feature_through_real_input() {
+        // Two-digit hours make the times wider, which moved the photo the
+        // tour clicks out of place from ten to one, day and night.
+        let _clock = crate::util::fixed_clock::set(crate::util::fixed_clock::Clock {
+            now: 1_798_561_800,
+            zone: jiff::tz::TimeZone::UTC,
+            twelve_hour: true,
+        });
         let mut app = super::super::tests::app();
         Script::WhatsNew.prepare(&mut app);
         let ctx = egui::Context::default();
