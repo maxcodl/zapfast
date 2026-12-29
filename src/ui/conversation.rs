@@ -1318,7 +1318,7 @@ fn take_completing_tab(ui: &mut egui::Ui) -> bool {
 
 /// Slack-style emoji suggestions above the composer. The composer keeps
 /// focus, so ordinary typing continues refining the query.
-fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id) {
+fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, beside: f32, field: egui::Id) {
     app.emoji_list_shown = false;
     let cursor = egui::TextEdit::load_state(ui.ctx(), field)
         .and_then(|state| state.cursor.char_range())
@@ -1354,7 +1354,7 @@ fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id) {
     let mut picked = submit.then(|| candidates[app.emoji_selected].clone());
     let palette = app.palette;
 
-    let list = widgets::raised(ui, &palette, suggestion_frame(&palette), |ui| {
+    let list = show_strip(ui, beside, Margin::same(SUGGESTION_INSET), |ui| {
         let row_height = 36.0;
         ui.spacing_mut().item_spacing.y = 0.0;
         for (index, candidate) in candidates.iter().enumerate() {
@@ -1429,7 +1429,6 @@ fn emoji_suggestions(app: &mut App, ui: &mut egui::Ui, field: egui::Id) {
     });
     ui.ctx()
         .data_mut(|data| data.insert_temp(suggestion_list_id(), list.response.rect));
-    strip_gap(ui);
     if let Some(candidate) = picked {
         app.actions.push(Action::InsertEmojiCompletion {
             emoji: candidate.emoji.to_owned(),
@@ -1464,7 +1463,7 @@ fn reveal_row(selected: usize, visible: usize, row_height: f32, offset: f32) -> 
 }
 
 /// Group-member suggestions above the composer.
-fn mention_picker(app: &mut App, ui: &mut egui::Ui, chat: &Chat, field: egui::Id) {
+fn mention_picker(app: &mut App, ui: &mut egui::Ui, beside: f32, chat: &Chat, field: egui::Id) {
     let cursor = egui::TextEdit::load_state(ui.ctx(), field)
         .and_then(|state| state.cursor.char_range())
         .map(|range| range.primary.index.0)
@@ -1497,7 +1496,7 @@ fn mention_picker(app: &mut App, ui: &mut egui::Ui, chat: &Chat, field: egui::Id
     let offset_id = egui::Id::unique("mention-members-offset");
     let pointer_moved = ui.input(|input| input.pointer.is_moving());
 
-    let list = widgets::raised(ui, &palette, suggestion_frame(&palette), |ui| {
+    let list = show_strip(ui, beside, Margin::same(SUGGESTION_INSET), |ui| {
         let row_height = 38.0;
         // `show_rows` places the rows with the spacing from outside its
         // closure: with any gap there, the rows it scrolls to sit lower than
@@ -1616,7 +1615,6 @@ fn mention_picker(app: &mut App, ui: &mut egui::Ui, chat: &Chat, field: egui::Id
     });
     ui.ctx()
         .data_mut(|data| data.insert_temp(suggestion_list_id(), list.response.rect));
-    strip_gap(ui);
     if let Some((id, name)) = picked {
         app.actions.push(Action::InsertMention {
             id,
@@ -1658,16 +1656,26 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
         .show(ui, |ui| {
             // An upload already under way stays cancellable while messages are
             // selected or if the chat turns read-only.
-            upload_strips(app, ui, &chat.id);
+            // The round button stands beside the field; a review has its own.
+            let beside = if review_send.is_some() {
+                0.0
+            } else {
+                composer_round(composer_line(ui, &palette)) + COMPOSER_GAP
+            };
+            let backdrop = Backdrop::begin(ui);
+            upload_strips(app, ui, beside, &chat.id);
             if let Some((selected_chat, selected)) = app.selection.clone()
                 && selected_chat == chat.id
             {
+                backdrop.without_field(ui, &palette, beside);
                 selection_bar(app, ui, &chat.id, &selected);
                 return;
             }
             if app.blocklist.contains(&chat.id) {
                 if app.recording.is_some() {
-                    recording_strip(app, ui);
+                    recording_strip(app, ui, backdrop);
+                } else {
+                    backdrop.without_field(ui, &palette, beside);
                 }
                 ui.vertical_centered(|ui| {
                     theme::text(ui, crate::i18n::gettext(app.locale, "You blocked this contact"), theme::regular(13.5), palette.secondary);
@@ -1676,6 +1684,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 return;
             }
             if !chat.can_send() {
+                backdrop.without_field(ui, &palette, beside);
                 if chat.kind == crate::model::ChatKind::Broadcast {
                     // A channel we left says so; the rest are only read-only.
                     ui.vertical_centered(|ui| {
@@ -1749,7 +1758,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             if let Some(samples) = unsent_voice
                 && app.editing.is_none()
             {
-                unsent_voice_strip(app, ui, samples);
+                unsent_voice_strip(app, ui, beside, samples);
             }
             let strip = if app.editing.is_some() {
                 Some(Strip::Edit)
@@ -1768,10 +1777,10 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             } else {
                 None
             };
-            strip_slot(app, ui, &chat.id, strip);
+            strip_slot(app, ui, beside, &chat.id, strip);
             // Nearest the pill, under a reply. A caption goes without one.
             if app.pending.is_empty() && app.recording.is_none() {
-                link_preview_strip(app, ui);
+                link_preview_strip(app, ui, beside);
             }
             app.prepare_composer_undo(ui.ctx());
             let id = composer_id();
@@ -1787,11 +1796,11 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 (has_focus && typed(":"), has_focus && typed("@"))
             });
             if app.recording.is_some() {
-                recording_strip(app, ui);
+                recording_strip(app, ui, backdrop);
                 return;
             }
-            emoji_suggestions(app, ui, id);
-            mention_picker(app, ui, chat, id);
+            emoji_suggestions(app, ui, beside, id);
+            mention_picker(app, ui, beside, chat, id);
             // `consume_key(NONE, Enter)` also matches Shift+Enter. Check the
             // event modifiers directly. An active suggestion list consumes
             // plain Enter first when it has a selection.
@@ -1828,11 +1837,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
             // above that band, so the buttons stay beside its last line.
             // A one-line field, like the composer before the rounded field:
             // the text line with padding, the send button as tall as that.
-            let line = (line_height + COMPOSER_PADDING)
-                .round()
-                .max(COMPOSER_CONTROL);
-            // The round button stands beside the field; a review has its own.
-            let beside = if review_send.is_some() { 0.0 } else { composer_round(line) + COMPOSER_GAP };
+            let line = composer_line(ui, &palette);
             // As on the phone, the camera makes room once there is a draft.
             let camera = app.editing.is_none()
                 && app.composer.trim().is_empty()
@@ -1871,7 +1876,7 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 .unwrap_or(line_height)
                 .clamp(min_text_height, min_text_height * 6.0);
             let row_height = (text_height + 2.0 * field_margin).max(line);
-            let pill = pill_with_room(ui, &palette, beside, |ui| {
+            let pill = pill_with_room(ui, &palette, beside, backdrop, |ui| {
             ui.allocate_ui_with_layout(
                 vec2((ui.available_width() - beside).max(0.0), row_height),
                 // Mirrored, the emoji button starts on the right.
@@ -2438,6 +2443,16 @@ const TOOL_ICON: f32 = 20.0;
 /// after its last.
 pub(crate) const COMPOSER_END: f32 = 2.0;
 
+/// Height of the composer's row with one line of text in it.
+fn composer_line(ui: &egui::Ui, palette: &Palette) -> f32 {
+    let text = ui
+        .painter()
+        .bidi_layout_no_wrap("x".to_owned(), theme::regular(BODY_SIZE), palette.text)
+        .size()
+        .y;
+    (text + COMPOSER_PADDING).round().max(COMPOSER_CONTROL)
+}
+
 /// The round button beside a field whose lines are `line` tall: as tall as
 /// the field with one line in it.
 fn composer_round(line: f32) -> f32 {
@@ -2450,6 +2465,7 @@ fn pill_with_room<R>(
     ui: &mut egui::Ui,
     palette: &Palette,
     beside: f32,
+    backdrop: Backdrop,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
     let shift = if super::mirror::rtl(ui.ctx()) {
@@ -2458,10 +2474,18 @@ fn pill_with_room<R>(
         0.0
     };
     let place = ui.available_rect_before_wrap().translate(vec2(shift, 0.0));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
-        composer_pill(palette).show(ui, add)
-    })
-    .inner
+    let pill = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
+            // Laid out as the backdrop that stands behind it is drawn.
+            let mut frame = composer_pill(palette);
+            frame.fill = Color32::TRANSPARENT;
+            frame.stroke.color = Color32::TRANSPARENT;
+            frame.shadow = egui::Shadow::NONE;
+            frame.show(ui, add)
+        })
+        .inner;
+    backdrop.behind(ui, palette, pill.response.rect);
+    pill
 }
 
 /// Draws the round button after the field `pill`, on its last line. `add`
@@ -2749,52 +2773,98 @@ fn composer_tools_menu(app: &mut App, chat: &Chat, clip: &egui::Response) {
     }
 }
 
-/// Offers a refused voice message for another try, or to discard it.
-/// From a strip above the composer (reply, edit, unsent voice) to the field
-/// it belongs to: close enough to read as one piece.
-pub(crate) const STRIP_GAP: f32 = 3.0;
-
-/// Leaves [`STRIP_GAP`] below a strip, the layout's own spacing included.
-fn strip_gap(ui: &mut egui::Ui) {
-    ui.add_space(STRIP_GAP - ui.spacing().item_spacing.y);
+/// The background shared by the composer's field and whatever stands on it: a
+/// reply, an edit, a link preview, a file going out, a suggestion list. They
+/// are one piece as wide as the field, with no seam where they meet, so it is
+/// drawn once their height is known, behind them all.
+#[derive(Clone, Copy)]
+struct Backdrop {
+    shape: egui::layers::ShapeIdx,
+    top: f32,
 }
 
-/// Corner radius of the strips above the composer and of its suggestion
-/// lists: rounder than a bubble, closer to the composer's own ends.
-const STRIP_RADIUS: u8 = 16;
+impl Backdrop {
+    /// Holds its place under what `ui` draws from here on.
+    fn begin(ui: &egui::Ui) -> Self {
+        Self {
+            shape: ui.painter().add(egui::Shape::Noop),
+            top: ui.cursor().top(),
+        }
+    }
 
-/// The frame of a strip above the composer (reply, edit, unsent voice).
-/// Like the composer it takes the incoming bubble's colour, which in the
-/// light theme is white on the chat rather than the grey interface surface.
-/// Its content starts 14 points in, so a reply's accent bar lines up with
-/// the composer's plus below it.
-fn strip_frame(palette: &Palette) -> Frame {
-    Frame::new()
-        .fill(palette.bubble_in)
-        .corner_radius(CornerRadius::from(palette.rounded(f32::from(STRIP_RADIUS))))
-        .inner_margin(Margin {
-            left: 14,
-            right: 10,
-            top: 6,
-            bottom: 6,
-        })
+    /// Draws it down to the bottom of the field at `pill`.
+    fn behind(self, ui: &egui::Ui, palette: &Palette, pill: Rect) {
+        let frame = composer_pill(palette);
+        let rect = pill.with_min_y(self.top.min(pill.top()));
+        let content = rect.shrink(frame.stroke.width) - frame.inner_margin;
+        ui.painter().set(self.shape, frame.paint(content));
+    }
+
+    /// Draws it behind the strips alone, where no field follows them.
+    fn without_field(self, ui: &mut egui::Ui, palette: &Palette, beside: f32) {
+        let mut strips = ui.available_rect_before_wrap();
+        if strips.top() <= self.top {
+            return;
+        }
+        strips.max.y = strips.top();
+        strips.min.y = self.top;
+        if super::mirror::rtl(ui.ctx()) {
+            strips.min.x += beside;
+        } else {
+            strips.max.x -= beside;
+        }
+        self.behind(ui, palette, strips);
+        ui.add_space(6.0);
+    }
 }
 
-/// The emoji and @mention suggestion lists, raised above the composer like
-/// the strips, with the same fill and corners.
-fn suggestion_frame(palette: &Palette) -> Frame {
-    Frame::new()
-        .fill(palette.bubble_in)
-        .corner_radius(CornerRadius::same(STRIP_RADIUS))
-        .inner_margin(Margin::same(SUGGESTION_INSET))
+/// Room around what a strip above the composer says. It starts 14 points in,
+/// so a reply's accent bar lines up with the composer's first button below it.
+const STRIP_MARGIN: Margin = Margin {
+    left: 14,
+    right: 10,
+    top: 10,
+    bottom: 6,
+};
+
+/// Lays out a strip above the composer's field, as wide as the field: it ends
+/// `beside` short of the row, where the round button is. The [`Backdrop`]
+/// draws its background. The response's rect is what shows as the strip.
+fn show_strip<R>(
+    ui: &mut egui::Ui,
+    beside: f32,
+    margin: Margin,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let beside = beside.round() as i8;
+    let outer = if super::mirror::rtl(ui.ctx()) {
+        Margin {
+            left: beside,
+            ..Margin::ZERO
+        }
+    } else {
+        Margin {
+            right: beside,
+            ..Margin::ZERO
+        }
+    };
+    let mut shown = Frame::new()
+        .inner_margin(margin)
+        .outer_margin(outer)
+        .show(ui, add);
+    shown.response.rect -= outer;
+    // The next one starts right below, without the layout's own spacing.
+    ui.add_space(-ui.spacing().item_spacing.y);
+    shown
 }
 
 /// Space between a suggestion list's edge and its rows.
 const SUGGESTION_INSET: i8 = 4;
-/// A suggestion row's corners, concentric with the list's.
-const SUGGESTION_ROW_RADIUS: f32 = (STRIP_RADIUS as i8 - SUGGESTION_INSET) as f32;
+/// A suggestion row's corners, which stay inside the composer's own.
+const SUGGESTION_ROW_RADIUS: f32 = 12.0;
 
-fn unsent_voice_strip(app: &mut App, ui: &mut egui::Ui, samples: usize) {
+/// Offers a refused voice message for another try, or to discard it.
+fn unsent_voice_strip(app: &mut App, ui: &mut egui::Ui, beside: f32, samples: usize) {
     let palette = app.palette;
     let seconds = (samples as f64 / f64::from(crate::voice::RATE))
         .round()
@@ -2802,7 +2872,7 @@ fn unsent_voice_strip(app: &mut App, ui: &mut egui::Ui, samples: usize) {
     let label = crate::i18n::gettext(app.locale, "Voice message ({duration}) not sent")
         .replace("{duration}", &crate::util::duration(seconds));
     let discard = crate::i18n::gettext(app.locale, "Discard voice message");
-    widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
+    show_strip(ui, beside, STRIP_MARGIN, |ui| {
         ui.set_width(ui.available_width());
         super::mirror::horizontal(ui, app.locale.rtl(), |ui| {
             theme::icon(ui, Icon::Mic, 16.0, palette.danger);
@@ -2826,12 +2896,11 @@ fn unsent_voice_strip(app: &mut App, ui: &mut egui::Ui, samples: usize) {
             });
         });
     });
-    strip_gap(ui);
 }
 
 /// One strip per file going out from this chat, with how much has gone, how
 /// long the rest should take, and a button to stop it.
-fn upload_strips(app: &mut App, ui: &mut egui::Ui, chat: &str) {
+fn upload_strips(app: &mut App, ui: &mut egui::Ui, beside: f32, chat: &str) {
     let palette = app.palette;
     let cancel = crate::i18n::gettext(app.locale, "Cancel sending {name}");
     let mut cancelled = None;
@@ -2854,7 +2923,7 @@ fn upload_strips(app: &mut App, ui: &mut egui::Ui, chat: &str) {
         };
         // Before it is prepared nothing has gone, and how long that takes is unknown.
         let fraction = (upload.percent > 0).then(|| f32::from(upload.percent) / 100.0);
-        let _strip = widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
+        let _strip = show_strip(ui, beside, STRIP_MARGIN, |ui| {
             ui.set_width(ui.available_width());
             super::mirror::horizontal(ui, app.locale.rtl(), |ui| {
                 theme::progress(ui, 16.0, fraction, palette.accent);
@@ -2896,7 +2965,6 @@ fn upload_strips(app: &mut App, ui: &mut egui::Ui, chat: &str) {
                 _strip.response.rect,
             )
         });
-        strip_gap(ui);
     }
     if let Some(id) = cancelled {
         app.actions.push(Action::CancelUpload(id));
@@ -2915,7 +2983,7 @@ enum Strip {
 /// Opens and closes the strip above `chat`'s composer: the room it takes
 /// grows and shrinks, and what it says is cut off there. One that closes
 /// shows what it said last, and takes no clicks.
-fn strip_slot(app: &mut App, ui: &mut egui::Ui, chat: &str, strip: Option<Strip>) {
+fn strip_slot(app: &mut App, ui: &mut egui::Ui, beside: f32, chat: &str, strip: Option<Strip>) {
     let id = composer_strip_id(chat);
     let open = strip.is_some();
     let shown = crate::motion::glide(ui.ctx(), id, if open { 1.0 } else { 0.0 });
@@ -2958,9 +3026,9 @@ fn strip_slot(app: &mut App, ui: &mut egui::Ui, chat: &str, strip: Option<Strip>
         slot.set_clip_rect(ui.clip_rect().intersect(cut));
     }
     match &*strip {
-        Strip::Edit => edit_strip(app, &mut slot),
-        Strip::Reply(quoted) => reply_strip(app, &mut slot, quoted),
-        Strip::ReplyUnavailable => unavailable_reply_strip(app, &mut slot),
+        Strip::Edit => edit_strip(app, &mut slot, beside),
+        Strip::Reply(quoted) => reply_strip(app, &mut slot, beside, quoted),
+        Strip::ReplyUnavailable => unavailable_reply_strip(app, &mut slot, beside),
     }
     let height = slot.cursor().top() - area.top();
     ui.ctx()
@@ -2977,9 +3045,9 @@ pub(crate) fn composer_strip_id(chat: &str) -> egui::Id {
     egui::Id::unique(("composer-strip", chat))
 }
 
-fn unavailable_reply_strip(app: &mut App, ui: &mut egui::Ui) {
+fn unavailable_reply_strip(app: &mut App, ui: &mut egui::Ui, beside: f32) {
     let palette = app.palette;
-    let strip = widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
+    let strip = show_strip(ui, beside, STRIP_MARGIN, |ui| {
         ui.set_width(ui.available_width().max(0.0));
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -3009,13 +3077,12 @@ fn unavailable_reply_strip(app: &mut App, ui: &mut egui::Ui) {
     });
     ui.ctx()
         .data_mut(|data| data.insert_temp(reply_strip_id(), strip.response.rect));
-    strip_gap(ui);
 }
 
-fn edit_strip(app: &mut App, ui: &mut egui::Ui) {
+fn edit_strip(app: &mut App, ui: &mut egui::Ui, beside: f32) {
     let palette = app.palette;
     let rtl = app.locale.rtl();
-    widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
+    show_strip(ui, beside, STRIP_MARGIN, |ui| {
         ui.set_width(ui.available_width());
         super::mirror::horizontal(ui, rtl, |ui| {
             theme::icon(ui, Icon::Pencil, 16.0, palette.accent);
@@ -3041,10 +3108,9 @@ fn edit_strip(app: &mut App, ui: &mut egui::Ui) {
             });
         });
     });
-    strip_gap(ui);
 }
 
-fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
+fn reply_strip(app: &mut App, ui: &mut egui::Ui, beside: f32, quoted: &Message) {
     let palette = app.palette;
     let who = if quoted.from_me {
         crate::i18n::gettext(app.locale, "You").into_owned()
@@ -3059,14 +3125,16 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
     };
     let summary = markup::plain(&shown, &app.mention_list(quoted));
     let rtl = app.locale.rtl();
-    let strip = widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
+    let strip = show_strip(ui, beside, STRIP_MARGIN, |ui| {
         ui.set_width(ui.available_width().max(0.0));
         super::mirror::horizontal(ui, rtl, |ui| {
             let (bar, _) = ui.allocate_exact_size(vec2(3.0, 34.0), Sense::hover());
-            ui.painter().rect_filled(bar, 2.0, palette.accent);
             let width = (ui.available_width() - 40.0).max(0.0);
             let align = if rtl { Align::Max } else { Align::Min };
-            ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(align), |ui| {
+            // As tall as the bar, so the row does not centre it on the bar and
+            // push the words below it.
+            let size = vec2(width, bar.height());
+            let words = ui.allocate_ui_with_layout(size, Layout::top_down(align), |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
                 widgets::rich_text(
                     ui,
@@ -3089,6 +3157,11 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
                     }
                 });
             });
+            ui.painter().rect_filled(
+                Rect::from_x_y_ranges(bar.x_range(), words.response.rect.y_range()),
+                2.0,
+                palette.accent,
+            );
             ui.with_layout(super::mirror::end_to_start(rtl, Align::Center), |ui| {
                 if theme::icon_button(
                     ui,
@@ -3107,13 +3180,12 @@ fn reply_strip(app: &mut App, ui: &mut egui::Ui, quoted: &Message) {
     });
     ui.ctx()
         .data_mut(|data| data.insert_temp(reply_strip_id(), strip.response.rect));
-    strip_gap(ui);
 }
 
 /// The link preview that goes with the message being written: "Loading
 /// preview…" while it is fetched, then the card with an X that sends the
 /// message without it. Nothing once dismissed.
-fn link_preview_strip(app: &mut App, ui: &mut egui::Ui) {
+fn link_preview_strip(app: &mut App, ui: &mut egui::Ui, beside: f32) {
     let palette = app.palette;
     let Some(shown) = app.shown_preview() else {
         return;
@@ -3123,7 +3195,7 @@ fn link_preview_strip(app: &mut App, ui: &mut egui::Ui) {
         LinkPreviewState::Dismissed => return,
         LinkPreviewState::Loading => {
             let loading = crate::i18n::gettext(app.locale, "Loading preview…");
-            widgets::raised(ui, &palette, strip_frame(&palette), |ui| {
+            show_strip(ui, beside, STRIP_MARGIN, |ui| {
                 ui.set_width(ui.available_width().max(0.0));
                 super::mirror::horizontal(ui, app.locale.rtl(), |ui| {
                     let (bar, _) = ui.allocate_exact_size(vec2(3.0, 18.0), Sense::hover());
@@ -3141,8 +3213,11 @@ fn link_preview_strip(app: &mut App, ui: &mut egui::Ui) {
                 .thumbnail
                 .as_deref()
                 .map(|bytes| (shown.chat.as_str(), image.as_str(), bytes));
-            let frame = strip_frame(&palette).inner_margin(Margin::same(10));
-            widgets::raised(ui, &palette, frame, |ui| {
+            let margin = Margin {
+                bottom: 10,
+                ..STRIP_MARGIN
+            };
+            show_strip(ui, beside, margin, |ui| {
                 ui.set_width(ui.available_width().max(0.0));
                 // Top-aligned: a centred row would start the card partway down
                 // its own first line and leave the margin above it too deep.
@@ -3190,7 +3265,6 @@ fn link_preview_strip(app: &mut App, ui: &mut egui::Ui) {
     if dismiss {
         app.actions.push(Action::DismissLinkPreview);
     }
-    strip_gap(ui);
 }
 
 /// The image id of the composer card's thumbnail for `url`.
@@ -11276,6 +11350,13 @@ fn album_tile(
     theme::reveal_focus(&response);
     if ui.is_rect_visible(rect) {
         ui.painter().rect_filled(rect, radius, view.palette.surface);
+        let still = matches!(message.content, Content::Video { .. })
+            .then(|| video_still(ui, media, rect))
+            .flatten();
+        if let Some(still) = &still {
+            let uv = wallpaper::cover_uv(still.resolution_vec2(), size);
+            paint_texture(ui, rect, still.id(), uv, radius);
+        }
         let uri = media
             .path
             .as_ref()
@@ -11294,7 +11375,8 @@ fn album_tile(
                         bytes,
                     )
                 })
-            });
+            })
+            .filter(|_| still.is_none());
         if let Some(uri) = uri {
             let image = egui::Image::new(uri);
             let dimensions = match image.load_for_size(ui.ctx(), size) {
@@ -11350,13 +11432,6 @@ fn album_tile(
             footer_over_picture(ui, view, message, rect, starred, pinned, actions);
         }
     }
-        let still = matches!(message.content, Content::Video { .. })
-            .then(|| video_still(ui, media, rect))
-            .flatten();
-        if let Some(still) = &still {
-            let uv = wallpaper::cover_uv(still.resolution_vec2(), size);
-            paint_texture(ui, rect, still.id(), uv, radius);
-        }
     // A motion photo in an album keeps its own badge and clip.
     if let Content::Image {
         motion: Some(motion),
@@ -11391,8 +11466,7 @@ fn album_tile(
                     card: None,
                 },
                 crate::image_preview::OpenTarget::External => Action::OpenFile(path.clone()),
-            })
-            .filter(|_| still.is_none());
+            });
         } else if !matches!(media.state, MediaState::Downloading) {
             actions.push(Action::Download {
                 manual: true,
@@ -13689,6 +13763,15 @@ fn auto_download_allowed(media: &Media, sticker: bool, auto_download: bool) -> b
     media.is_within_download_limit() && (sticker || auto_download)
 }
 
+/// A downloaded video's first frame, once decoded. The preview that comes
+/// with the message is a few dozen pixels wide and stands in until then.
+fn video_still(ui: &egui::Ui, media: &Media, rect: Rect) -> Option<egui::TextureHandle> {
+    match animation::frame(ui, media.path.as_deref()?, rect, false) {
+        animation::Frame::Ready(texture) => Some(texture),
+        _ => None,
+    }
+}
+
 /// Draws a video. GIFs play in place; other videos play in the bubble once
 /// clicked, downloading first when needed, with controls along the bottom.
 #[allow(clippy::too_many_arguments)]
@@ -13763,15 +13846,6 @@ fn video(
             && let Some(path) = &media.path
         {
             actions.push(Action::OpenFile(path.clone()));
-/// A downloaded video's first frame, once decoded. The preview that comes
-/// with the message is a few dozen pixels wide and stands in until then.
-fn video_still(ui: &egui::Ui, media: &Media, rect: Rect) -> Option<egui::TextureHandle> {
-    match animation::frame(ui, media.path.as_deref()?, rect, false) {
-        animation::Frame::Ready(texture) => Some(texture),
-        _ => None,
-    }
-}
-
         }
         return size.x;
     }
@@ -14212,6 +14286,9 @@ fn video_note(
             .and_then(|status| status.frame.as_ref())
             .map(|frame| (frame.id(), frame.resolution_vec2()));
         let poster = || {
+            if let Some(still) = video_still(ui, media, picture) {
+                return Some((still.id(), still.resolution_vec2()));
+            }
             let bytes = message.thumbnail.as_deref()?;
             let uri = thumbnail_uri(ui.ctx(), &message.chat, &message.id, bytes);
             match egui::Image::new(uri).load_for_size(ui.ctx(), picture.size()) {
@@ -14286,9 +14363,6 @@ fn video_note(
             theme::paint_icon(ui, icon, disc, 22.0, color);
         }
         // The time while it plays, otherwise its length.
-            if let Some(still) = video_still(ui, media, picture) {
-                return Some((still.id(), still.resolution_vec2()));
-            }
         let label = match &status {
             Some(status) => Some(crate::util::duration(status.position.as_secs() as u32)),
             None => seconds
@@ -15184,7 +15258,7 @@ fn voice_player(
 
 /// Voice-recording controls and live waveform. While paused, the take so
 /// far can be played back and scrubbed, and recording resumed.
-fn recording_strip(app: &mut App, ui: &mut egui::Ui) {
+fn recording_strip(app: &mut App, ui: &mut egui::Ui, backdrop: Backdrop) {
     use crate::audio::State;
     let palette = app.palette;
     let locale = app.locale;
@@ -15200,21 +15274,14 @@ fn recording_strip(app: &mut App, ui: &mut egui::Ui) {
     };
     // As tall as the one-line composer it replaces, so the field keeps its
     // height while recording.
-    let line_height = ui
-        .painter()
-        .bidi_layout_no_wrap("x".to_owned(), theme::regular(BODY_SIZE), palette.text)
-        .size()
-        .y;
-    let row_height = (line_height + COMPOSER_PADDING)
-        .round()
-        .max(COMPOSER_CONTROL);
+    let row_height = composer_line(ui, &palette);
     let button = row_height;
     let beside = composer_round(row_height) + COMPOSER_GAP;
     // As in WhatsApp: discard at the start, the light and the time, the
     // waveform across the rest, then pause, and send beside the field. Paused,
     // the light gives way to playback, the time follows the waveform, and the
     // microphone records again.
-    let pill = pill_with_room(ui, &palette, beside, |ui| {
+    let pill = pill_with_room(ui, &palette, beside, backdrop, |ui| {
         ui.allocate_ui_with_layout(
             vec2((ui.available_width() - beside).max(0.0), row_height),
             super::mirror::start_to_end(locale.rtl(), Align::Center),

@@ -30610,9 +30610,10 @@ mod tests {
         }
     }
 
-    /// A reply strip sits right on the composer it belongs to.
+    /// A reply strip and the composer it belongs to are one piece: no gap, and
+    /// as wide.
     #[test]
-    fn the_reply_strip_sits_close_above_the_composer() {
+    fn the_reply_strip_joins_the_composer() {
         let mut app = app();
         let ctx = egui::Context::default();
         app.attach(&ctx);
@@ -30637,17 +30638,17 @@ mod tests {
             pill.expect("the composer"),
         );
         let gap = pill.top() - strip.bottom();
+        assert!(gap.abs() < 0.5, "the strip ends {gap} above the composer");
         assert!(
-            (gap - crate::ui::conversation::STRIP_GAP).abs() < 0.5,
-            "the strip ends {gap} above the composer"
+            (strip.left() - pill.left()).abs() < 0.5 && (strip.right() - pill.right()).abs() < 0.5,
+            "the strip {strip:?} is as wide as the composer {pill:?}"
         );
     }
 
-    /// The emoji and @mention suggestion lists sit on the composer as the
-    /// strips do: as wide as it with its round button, and a strip's gap
-    /// above it.
+    /// The emoji and @mention suggestion lists join the composer as the
+    /// strips do: no gap, and as wide as its field.
     #[test]
-    fn suggestion_lists_sit_close_above_the_composer() {
+    fn suggestion_lists_join_the_composer() {
         for page in ["emoji-complete", "mention"] {
             let mut app = app();
             let ctx = egui::Context::default();
@@ -30666,20 +30667,15 @@ mod tests {
                 list.expect("the list is drawn"),
                 pill.expect("the composer"),
             );
-            let (_, send) = crate::ui::focus::stops(&ctx)
-                .into_iter()
-                .find(|(stop, _)| *stop == crate::ui::focus::Stop::Send)
-                .expect("the round button");
-            let send = ctx.read_response(send).expect("the round button").rect;
             let gap = pill.top() - list.bottom();
             assert!(
-                (gap - crate::ui::conversation::STRIP_GAP).abs() < 0.5,
+                gap.abs() < 0.5,
                 "{page}: the list ends {gap} above the composer"
             );
             assert!(
                 (list.left() - pill.left()).abs() < 0.5
-                    && (list.right() - send.right()).abs() < 0.5,
-                "{page}: the list {list:?} spans the composer {pill:?} to {send:?}"
+                    && (list.right() - pill.right()).abs() < 0.5,
+                "{page}: the list {list:?} is as wide as the composer {pill:?}"
             );
         }
     }
@@ -32179,6 +32175,10 @@ mod tests {
             .count();
         assert!(
             (1..15).contains(&registered),
+            "only the rows on screen should register a poster, {registered} of 40 did"
+        );
+    }
+
     /// A downloaded video shows its own first frame, alone, round or in an
     /// album, rather than the few pixels of preview its message carries.
     #[test]
@@ -32228,10 +32228,6 @@ mod tests {
         assert!(shows("album-0", false, false, true), "on its own");
         assert!(shows("album-0", true, false, true), "round");
         assert!(!shows("album-2", false, true, false), "not downloaded");
-    }
-
-            "only the rows on screen should register a poster, {registered} of 40 did"
-        );
     }
 
     /// A video sent before ZapFast made thumbnails has none. With its file
