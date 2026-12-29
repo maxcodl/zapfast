@@ -21,33 +21,15 @@ Windows may say it does not know this app, because it is not signed. Choose **Mo
 
 ## New
 
-- **Popups in your theme's colours, on Windows.** A message's popup shows its text and its photo or sticker, with **Reply**, **Mark as read** and **Mute** (8 hours). You can reply without opening ZapFast.
-- **Answer calls from the popup.** Voice and video calls show **Accept** and **Decline** until the call stops ringing.
-- **Prefer Windows' own popups?** Turn off **Settings > Notifications > Use ZapFast's popups**. They have the same buttons.
-- **Quiet in full screen.** While a video, game or presentation fills the screen, messages and calls go to the notification center without a popup or sound. **Stay quiet in full screen**, in the same place, turns this off.
-- **Downloaded files are sorted.** Photos, videos, stickers, voice messages and documents each have a folder of their own. The first start moves the files you already have.
-- **A cleaner icon** on notifications.
+- **Sharp video previews.** A downloaded video shows its own first frame instead of the blurry preview, also in albums and round videos. Before the download it still shows the small preview WhatsApp sends.
+- **Replies are part of the text box.** The message you reply to, a link's preview, an edit, files being sent, an unsent voice message, and the emoji and @mention lists now join the text box as one piece.
 
 ## Fixed
 
-- **The page no longer jumps** while old messages load after opening ZapFast.
-- **The sticker picker remembers emoji tags** between starts, so searching by emoji finds everything at once.
+- **The bar beside a reply** lines up with its text.
 
-## From the original ZapFast
+Coming from an older version? [Version 1.3](https://github.com/maxcodl/zapfast/releases/tag/1.3) brought notification popups with replies and calls, sorted downloads, and about 150 changes from the original ZapFast.
 
-Everything in its [0.23.0-beta.1](https://github.com/crmne/zapfast/releases/tag/v0.23.0-beta.1), about 150 changes by its authors. The original calls it a beta: much of it has only been tried with sample data. The parts you are most likely to notice:
-
-- **Languages:** Arabic, Hebrew, Czech and Ukrainian, with the whole window mirrored for right-to-left languages.
-- **Photos:** the viewer loads the next and previous photos ahead, and a see-through picture stays see-through when you send it.
-- **Reactions** show at once.
-- **Tray icon** in colour, white or black.
-- **Deleted stays deleted:** a message deleted for everyone no longer comes back when it is delivered again.
-- **Shift+Insert** pastes pictures and files too.
-
-## Since 1.2
-
-- **Big cards for links,** with a button that opens the post. With **Settings > Chats > Show public posts** on, click the picture to play its video. Each site ZapFast asks sees which post you looked at and your internet address, never your chats. YouTube opens in your browser.
-- **The sticker picker opens without the long wait.**
 ## Good to know
 
 - **Linux is new.** It is built and tested automatically, but nobody has tried calls, the microphone, the tray icon or notifications on a real Linux desktop yet.
